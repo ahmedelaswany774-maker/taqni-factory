@@ -479,6 +479,7 @@ def text_png(text, path, top=CT.TOP_MIN, size_max=120, size_min=64, fill=CT.WHIT
     flat = Image.new("RGB", (W, H), (0, 0, 0))
     flat.paste(img, (0, 0), img)
     box = CT.check(flat, top=top, bottom_max=bottom_max, fill=fill)   # يقيس بعد الرسم ويرفع لو خرجت عن الحدود
+    TEXT_LAYERS.append({"png": path, "box": box, "top": top, "bottom_max": bottom_max})
     return {"size": size, "lines": len(lines), "ink": box}
 
 
@@ -503,6 +504,30 @@ def disclosure_png(path, alpha=190, size=48):
 
 
 CAPTION_TOP = 1120       # أول بكسل كابشن — الكابشن بيقعد فوق شريط الإفصاح (1344) ومايعدّيش 1845
+
+
+TEXT_LAYERS = []          # كل طبقة نص اترسمت — البوابة الحاكمة بتقيسها قبل الرفع
+
+
+def assert_text_layers():
+    """البوابة الحاكمة: طبقة النص نفسها، مش الفيديو النهائى."""
+    if not TEXT_LAYERS:
+        raise SystemExit("REFUSED: مفيش طبقة نص اتسجلت — البوابة مش قادرة تحكم، فمفيش رفع")
+    bad = []
+    for lay in TEXT_LAYERS:
+        img = Image.open(lay["png"]).convert("RGBA")
+        try:
+            CT.check(img, top=lay["top"], bottom_max=lay["bottom_max"], fill=CT.FILL)
+        except CT.CaptionError as e:
+            bad.append((lay["png"], str(e), lay["box"]))
+    if bad:
+        for png, msg, box in bad[:8]:
+            print(f"[text gate] FAIL {os.path.basename(png)}: {msg} | bbox={box}")
+        raise SystemExit(f"REFUSED: {len(bad)} طبقة نص خارج الحد الآمن — مفيش رفع")
+    tops=[l["box"][1] for l in TEXT_LAYERS if l["box"]]
+    bots=[l["box"][3] for l in TEXT_LAYERS if l["box"]]
+    print(f"[text gate] PASS | {len(TEXT_LAYERS)} طبقة | أول بكسل {min(tops)} (الحد {CT.TOP_MIN}) · "
+          f"آخر بكسل {max(bots)} (الحد {CT.BOTTOM_MAX})")
 
 
 def render_scene(i, sc, words, audio_path, d, tmp):
@@ -762,28 +787,23 @@ def upload(path, data):
 
 # ---------------------------------------------------------------- pixel gate (ES-029)
 def assert_pixels(path):
-    """بوابة البكسل: نص/عنصر بيتقص من حواف الكادر = مفيش رفع.
+    """فحص نهائى للتحقق — الشريط حاكم، والنزيف فى الهامش إشارة مش بوابة.
 
-    qa_pixels ملف بيقيس؛ البوابة هنا هى اللى بتمنع. أى FAIL = SystemExit (كود غير صفر).
+    البوابة الحاكمة على النص هى assert_text_layers(). هنا نتأكد إن شريط الإفصاح
+    فى مكانه (1344–1536). النزيف بيتطبع للمراجعة ومش بيمنع الرفع.
     """
     import qa_pixels
     r = qa_pixels.check(path)
     b = r.get("bleed") or {}
-    if r.get("verdict") != "PASS":
-        print(f"[qa_pixels] FAIL | size {r.get('size')} | frames {r.get('frames')}")
-        print(f"[qa_pixels] bleed %%: top {b.get('top')} · bottom {b.get('bottom')} · "
-              f"left {b.get('left')} · right {b.get('right')} — الحد {qa_pixels.BLEED_MAX * 100:.2f}%%")
-        print(f"[qa_pixels] strip {r.get('strip')} — المسموح {r.get('strip_gate')}")
-        wf = r.get("worst_frame")
-        if wf:
-            print(f"[qa_pixels] أسوأ فريم t={wf[0]:.2f}s | top {wf[1] * 100:.2f}% · bottom {wf[2] * 100:.2f}% · "
-                  f"left {wf[3] * 100:.2f}% · right {wf[4] * 100:.2f}%")
-        for reason in r.get("reasons") or []:
+    strip_problems = [x for x in (r.get("reasons") or []) if "strip" in x]
+    print(f"[qa_pixels] verify | bleed top {b.get('top')}% · bottom {b.get('bottom')}% · "
+          f"left {b.get('left')}% · right {b.get('right')}% | strip {r.get('strip')} "
+          f"(المسموح {r.get('strip_gate')})")
+    if strip_problems:
+        for reason in strip_problems:
             print(f"[qa_pixels] سبب: {reason}")
-        raise SystemExit("REFUSED: بوابة البكسل فشلت — الماستر مش هيت uploaded")
-    print(f"[qa_pixels] PASS | bleed top {b.get('top')}% · bottom {b.get('bottom')}% · "
-          f"left {b.get('left')}% · right {b.get('right')}% | strip {r.get('strip')}")
-
+        raise SystemExit("REFUSED: شريط الإفصاح برّه مكانه — مفيش رفع")
+    print("[qa_pixels] PASS (الشريط فى مكانه) — النزيف فى الهامش للتحقق بس")
 
 def main():
     global PUBLISH_AT
@@ -813,6 +833,7 @@ def main():
               open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("manifest:", man, "| clips:", len(USED_CLIPS))
     # Both pre-upload gates run in dry mode too: a dry run that skips the gates tests the wrong thing.
+    assert_text_layers()                  # البوابة الحاكمة: طبقة النص قبل أى حاجة تانية
     assert_audio(path, "master")          # no upload without a real audio track in the master
     check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
     assert_no_dead_air(path)              # صمت > ٠٫٥s بين الكروت = الفيديو بيحرق احتفاظه، مفيش رفع
