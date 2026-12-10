@@ -1,0 +1,71 @@
+name: Build Stock Clips Library
+
+# بناء مكتبة مقاطع الستوك اللى tech_bot.py بيقراها من clips/manifest.json.
+# المفتاح PEXELS_API_KEY موجود فى secrets الريبو — مبيتقراش ولا بتتكتب فى أى مكان تانى.
+# مفيش نشر هنا: الشغلانة دى بتنزّل مقاطع وبتعمل contact sheet للمراجعة بس.
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_keyword:
+        description: 'عدد المقاطع لكل كلمة'
+        default: '3'
+      commit_clips:
+        description: 'commit المكتبة لو حجمها أقل من 40 ميجا (true/false)'
+        default: 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install python deps
+        run: pip install -r requirements.txt
+
+      - name: Build clips + contact sheet
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          python3 build_clips.py --per-keyword "${{ inputs.per_keyword }}" --sheet clips/_review
+
+      - name: Measure library
+        id: size
+        run: |
+          echo "mb=$(du -sm clips 2>/dev/null | cut -f1)" >> "$GITHUB_OUTPUT"
+          echo "count=$(find clips -name '*.mp4' | wc -l)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload library + sheets
+        uses: actions/upload-artifact@v4
+        with:
+          name: clips-library
+          path: |
+            clips/
+          retention-days: 30
+
+      - name: Commit library when it is small enough
+        if: ${{ inputs.commit_clips == 'true' && fromJSON(steps.size.outputs.mb) < 40 }}
+        run: |
+          git config user.name "tamer ES-029"
+          git config user.email "hello@elaswanystudios.dpdns.org"
+          git add clips/
+          git commit -m "clips: مكتبة الستوك من Pexels + manifest + contact sheet — ES-029 تامر" || echo "nothing to commit"
+          git push
+
+      - name: Summary
+        run: |
+          echo "### مكتبة الستوك" >> "$GITHUB_STEP_SUMMARY"
+          echo "- مقاطع: ${{ steps.size.outputs.count }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- الحجم: ${{ steps.size.outputs.mb }} ميجا" >> "$GITHUB_STEP_SUMMARY"
+          echo "- contact sheet: artefact \`clips-library\` → \`clips/_review/\`" >> "$GITHUB_STEP_SUMMARY"
