@@ -9,6 +9,7 @@ import edge_tts
 import arabic_reshaper
 from bidi.algorithm import get_display
 from PIL import Image, ImageDraw, ImageFont
+import caption_template as CT   # قواعد النص المقاسة بالبكسل (قالب بيشوي) — بترفض الرندر لو خرجت عن الحدود
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out"); os.makedirs(OUT, exist_ok=True)
@@ -49,6 +50,24 @@ def ensure_font():
     r = requests.get(FONT_URL, timeout=60); r.raise_for_status()
     open(FONT, "wb").write(r.content)
     return FONT
+
+
+TFONT_URL = ("https://raw.githubusercontent.com/notofonts/notofonts.github.io/main/fonts/"
+             "NotoSansArabic/hinted/ttf/NotoSansArabic-CondensedBlack.ttf")
+
+
+def ensure_template_font():
+    """القالب بيقيس على Noto Sans Arabic Condensed Black — نفس الملف بالظبط، ممنوع تغيير الخط."""
+    if os.path.exists(CT.FONT_PATH):
+        return CT.FONT_PATH
+    local = os.path.join(HERE, "fonts", "NotoSansArabic-CondensedBlack.ttf")
+    if not os.path.exists(local):
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        r = requests.get(TFONT_URL, timeout=60); r.raise_for_status()
+        open(local, "wb").write(r.content)
+    CT.FONT_PATH = local
+    print("template font:", local)
+    return local
 
 
 def ar(s):
@@ -365,6 +384,7 @@ def footage_bg(keyword, d, path, tmp, i):
                                "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                                "-pix_fmt", "yuv420p", sp])
         segs.append(sp)
+        USED_CLIPS.append({"file": os.path.basename(f), "md5": _md5(f), "used_seconds": round(L, 2)})
         t += L
     lst = os.path.join(tmp, f"segs{i}.txt")
     open(lst, "w").write("".join(f"file '{p}'\n" for p in segs))
@@ -377,43 +397,100 @@ SAFE_SIDE = 65          # ٦٪ من ١٠٨٠ لكل ناحية
 SAFE_BOTTOM = 58        # ٣٪ من تحت — مساحة شريط الإفصاح
 
 
-def text_png(text, path, size_max=150, y_center=H // 2 - 80, color=(255, 255, 255), stroke=(0, 0, 0),
-             strict=False):
-    """يرسم النص جوه المساحة الآمنة. strict=True → يرفض الرندر لو النص مش داخل (بدل ما يطلع مقطوع)."""
-    maxw = W - 2 * SAFE_SIDE
-    usable_h = H - SAFE_TOP - SAFE_BOTTOM
+USED_CLIPS = []          # كل مقطع دخل الرندر: اسمه + md5 + المدة المستخدمة
+
+
+def _md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def assert_bottom_clear(png_path, y_limit=int(H * 0.97)):
+    """فحص هندسى دقيق: مفيش أى بكسل مرسوم تحت خط الـ٣٪ فى طبقة نص/شريط. بيرمى لو فيه."""
+    a = Image.open(png_path).convert("RGBA")
+    alpha = a.split()[-1].load()
+    w, h = a.size
+    for y in range(y_limit, h):
+        for x in range(0, w, 2):
+            if alpha[x, y]:
+                raise SystemExit("REFUSED: طبقة %s فيها رسم تحت %dpx (y=%d) — برّه القالب"
+                                 % (png_path, y_limit, y))
+    return True
+
+
+def check_bottom_strip(video_path, samples=10, ratio_max=0.005, bright=150):
+    """بوابة آخر ٣٪ — ترفض أى علامة أو نص فاتح محروق فى الشريط السفلى.
+
+    المقطع بيقص ٣٪ من تحت عند التركيب، فالمفروض الشريط يبقى خلفية. بناخد
+    samples فريم موزّعة على الفيديو ونقيس نسبة البكسلات الفاتحة فى الشريط.
+    """
+    D = dur(video_path)
+    bad = []
+    for n in range(samples):
+        t = D * (n + 0.5) / samples
+        frame = os.path.join(os.path.dirname(video_path) or ".", ".strip.png")
+        subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-ss", "%.2f" % t, "-i", video_path,
+                               "-frames:v", "1", frame])
+        im = Image.open(frame).convert("L")
+        w, h = im.size
+        strip = im.crop((0, int(h * 0.97), w, h))
+        px = list(strip.getdata())
+        share = sum(1 for v in px if v > bright) / len(px)
+        os.remove(frame)
+        if share > ratio_max:
+            bad.append((round(t, 1), round(share * 100, 2)))
+    if bad:
+        raise SystemExit("REFUSED: الشريط السفلى (آخر ٣٪) فيه عنصر فاتح محروق — فريمات: %s" % bad[:5])
+    return True
+
+
+def text_png(text, path, top=CT.TOP_MIN, size_max=120, size_min=64, fill=CT.WHITE, stroke=CT.STROKE_W,
+             bottom_max=CT.BOTTOM_MAX):
+    """يرسم النص بقواعد caption_template: لف + تصغير لحد ما يدخل، وإلا CaptionError (مفيش ملف يتطلع).
+
+    top = مكان أول بكسل نص (مش مركز البلوك). fill = لون النص المرسوم، و`check` بيقيس نفس اللون.
+    """
+    ensure_template_font()
+    size, font, spacing, lines, y = CT.fit(text, top=top, bottom_max=bottom_max,
+                                          size_max=size_max, size_min=size_min, stroke=stroke)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    words = text.split()
-    size = size_max
-    while True:
-        f = ImageFont.truetype(ensure_font(), size, layout_engine=ImageFont.Layout.BASIC)
-        lines, cur = [], []
-        for w in words:
-            trial = " ".join(cur + [w])
-            if d.textlength(ar(trial), font=f) <= W * 0.86 or not cur:
-                cur.append(w)
-            else:
-                lines.append(" ".join(cur)); cur = [w]
-        if cur:
-            lines.append(" ".join(cur))
-        if (len(lines) <= 3 and max(d.textlength(ar(l), font=f) for l in lines) <= maxw) or size < 56:
-            break
-        size -= 8
-    lh = int(size * 1.55)
-    block = lh * len(lines)
-    y = max(SAFE_TOP, min(y_center - block // 2, H - SAFE_BOTTOM - block))
-    if strict:
-        widest = max(d.textlength(ar(l), font=f) for l in lines)
-        if widest > maxw or block > usable_h or len(lines) > 3:
-            raise SystemExit(
-                "REFUSED: النص مش داخل المساحة الآمنة (%dpx عرض مطلوب، %dpx متاح · %d سطر، %dpx ارتفاع) — النص: %r"
-                % (int(widest), maxw, len(lines), block, text[:60]))
-    for l in lines:
-        t = ar(l); tw = d.textlength(t, font=f)
-        d.text(((W - tw) / 2, y), t, font=f, fill=color, stroke_width=max(6, size // 10), stroke_fill=stroke)
-        y += lh
+    for ln in lines:
+        d.text((W // 2, y), ln, font=font, fill=fill + (255,), anchor="ma",
+               stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
+        y += spacing
     img.save(path)
+    assert_bottom_clear(path)
+    flat = Image.new("RGB", (W, H), (0, 0, 0))
+    flat.paste(img, (0, 0), img)
+    box = CT.check(flat, top=top, bottom_max=bottom_max, fill=fill)   # يقيس بعد الرسم ويرفع لو خرجت عن الحدود
+    return {"size": size, "lines": len(lines), "ink": box}
+
+
+def disclosure_png(path, alpha=150, size=44):
+    """شريط الإفصاح 1344–1536 كطبقة شفافة — ستارة مش بلوك أسود على اللقطات الفاتحة."""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, CT.BAR_TOP, W, CT.BAR_BOT], fill=(8, 8, 12, alpha))
+    font = CT._font(size)
+    lines = CT.wrap(CT.DISCLOSURE, font, W - 2 * CT.SIDE_MARGIN)
+    spacing = int(round(size * 1.2))
+    block_h = spacing * len(lines)
+    if CT.BAR_TOP + block_h > CT.BAR_BOT:
+        raise CT.CaptionError("disclosure text %d px taller than its band" % block_h)
+    y = CT.BAR_TOP + (CT.BAR_BOT - CT.BAR_TOP - block_h) // 2
+    for ln in lines:
+        d.text((W // 2, y), ln, font=font, fill=(255, 255, 255, 255), anchor="ma")
+        y += spacing
+    img.save(path)
+    assert_bottom_clear(path)
+    return {"bar": (CT.BAR_TOP, CT.BAR_BOT), "lines": len(lines), "alpha": alpha}
+
+
+CAPTION_TOP = 1120       # أول بكسل كابشن — الكابشن بيقعد فوق شريط الإفصاح (1344) ومايعدّيش 1845
 
 
 def render_scene(i, sc, words, audio_path, d, tmp):
@@ -435,7 +512,7 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     overlays = []
     if sc.get("on_screen"):
         p = os.path.join(tmp, f"os{i}.png")
-        text_png(sc["on_screen"], p, size_max=120, y_center=330, color=(255, 214, 10), stroke=(20, 20, 20), strict=True)
+        text_png(sc["on_screen"], p, top=330, size_max=120, size_min=64, fill=CT.WHITE)
         overlays.append((p, 0.0, d))
     chunks, cur = [], []
     for w in words:
@@ -448,8 +525,12 @@ def render_scene(i, sc, words, audio_path, d, tmp):
         start = ch[0][1]
         end = chunks[k + 1][0][1] if k + 1 < len(chunks) else d
         p = os.path.join(tmp, f"cap{i}_{k}.png")
-        text_png(" ".join(w[0] for w in ch), p, size_max=130, y_center=H * 3 // 5 + 90)
+        text_png(" ".join(w[0] for w in ch), p, top=CAPTION_TOP, bottom_max=CT.BAR_TOP - 14,
+                 size_max=104, size_min=54, fill=CT.FILL)
         overlays.append((p, start, end))
+    dp = os.path.join(tmp, f"disc{i}.png")
+    disclosure_png(dp)
+    overlays.append((dp, 0.0, d))
     cmd = ["ffmpeg", "-y", "-v", "error"] + inputs
     for p, _, _ in overlays:
         cmd += ["-i", p]
@@ -609,6 +690,11 @@ def main():
     if any(h.get("date") == today and h.get("id") for h in load_hist()):
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
     assert_audio(path, "master")          # no upload without a real audio track in the master
+    check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
+    man = os.path.join(os.path.dirname(path) or ".", "short.manifest.json")
+    json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS},
+              open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print("manifest:", man, "| clips:", len(USED_CLIPS))
     vid = upload(path, data)
     h = load_hist(); h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid}); save_hist(h)
 
