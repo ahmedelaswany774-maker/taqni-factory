@@ -257,11 +257,14 @@ def _tts_piper_once(text, path):
     return even_words(text, dur(path))
 
 
-def _tts_cache_store(src, key, words):
+def _tts_cache_store(src, key, words, engine=""):
     os.makedirs(TTS_CACHE, exist_ok=True)
     shutil.copyfile(src, os.path.join(TTS_CACHE, key + ".mp3"))
     with open(os.path.join(TTS_CACHE, key + ".words.json"), "w", encoding="utf-8") as f:
         json.dump(words, f, ensure_ascii=False)
+    if engine:
+        with open(os.path.join(TTS_CACHE, key + ".engine"), "w", encoding="utf-8") as f:
+            f.write(engine)
 
 
 async def _tts(text, path):
@@ -275,6 +278,9 @@ async def _tts(text, path):
     cached_words = os.path.join(TTS_CACHE, key + ".words.json")
     if os.path.exists(cached) and os.path.exists(cached_words):
         shutil.copyfile(cached, path)
+        ep = os.path.join(TTS_CACHE, key + ".engine")
+        VOICE_ENGINES.append(open(ep, encoding="utf-8").read().strip() if os.path.exists(ep)
+                             else "cached — المحرك مش مسجل")
         print(f"[tts cache hit {key}]")
         with open(cached_words, encoding="utf-8") as f:
             return json.load(f)
@@ -287,7 +293,8 @@ async def _tts(text, path):
             d, peak = assert_audio(part, "edge-tts")
             os.replace(part, path)
             print(f"[tts edge ok attempt={attempt}/{TTS_ATTEMPTS} {d:.2f}s peak={peak}dB]")
-            _tts_cache_store(path, key, words)
+            VOICE_ENGINES.append(f"edge-tts {VOICE} rate={RATE}")
+            _tts_cache_store(path, key, words, f"edge-tts {VOICE} rate={RATE}")
             return words
         except Exception as e:                       # one attempt failed, decide whether to retry
             kind, why = tts_error_kind(e)
@@ -307,7 +314,8 @@ async def _tts(text, path):
         d, peak = assert_audio(part, "piper")
         os.replace(part, path)
         print(f"[tts piper ok {d:.2f}s peak={peak}dB words={len(words)}]")
-        _tts_cache_store(path, key, words)
+        VOICE_ENGINES.append(f"piper {os.path.basename(PIPER_MODEL)}")
+        _tts_cache_store(path, key, words, f"piper {os.path.basename(PIPER_MODEL)}")
         return words
     except Exception as e:
         if os.path.exists(part):
@@ -397,6 +405,7 @@ SAFE_SIDE = 65          # ٦٪ من ١٠٨٠ لكل ناحية
 SAFE_BOTTOM = 58        # ٣٪ من تحت — مساحة شريط الإفصاح
 
 
+VOICE_ENGINES = []      # أنهى محرك صوت عمل الفيديو — بيتكتب فى الـmanifest عشان إعادة الرندر بعدين
 CAPTION_TEMPLATE_VERSION = "caption_template v2 (2026-12-10, بيشوي): top 115 / bottom 1845 / side 65 / bar 1344-1536 / size_min 64"
 
 USED_CLIPS = []          # كل مقطع دخل الرندر: اسمه + md5 + المدة المستخدمة
@@ -686,6 +695,12 @@ def main():
     print(json.dumps(data, ensure_ascii=False, indent=1))
     path = build(data, tmp)
     print("video:", path, round(dur(path), 1), "s")
+    man = os.path.join(os.path.dirname(path) or ".", "short.manifest.json")
+    json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS,
+               "caption_template_version": CAPTION_TEMPLATE_VERSION,
+               "voice_engine": " + ".join(sorted(set(VOICE_ENGINES))) or "غير مسجل"},
+              open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print("manifest:", man, "| clips:", len(USED_CLIPS))
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
         print("dry run: no upload"); return
     today = datetime.datetime.now(CAIRO).date().isoformat()
@@ -693,11 +708,6 @@ def main():
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
     assert_audio(path, "master")          # no upload without a real audio track in the master
     check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
-    man = os.path.join(os.path.dirname(path) or ".", "short.manifest.json")
-    json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS,
-               "caption_template_version": CAPTION_TEMPLATE_VERSION},
-              open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print("manifest:", man, "| clips:", len(USED_CLIPS))
     vid = upload(path, data)
     h = load_hist(); h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid}); save_hist(h)
 
