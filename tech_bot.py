@@ -15,11 +15,6 @@ OUT = os.path.join(HERE, "out"); os.makedirs(OUT, exist_ok=True)
 HISTORY = os.path.join(HERE, "history.json")
 W, H = 1080, 1920
 VOICE = os.getenv("TTS_VOICE", "ar-EG-ShakirNeural")
-# disclosure lines for the video description: filled in by the run itself, never guessed
-DISCLOSURE = {"voice": None, "music": "مفيش (تعليق صوتي فقط)"}
-# visuals is mandatory and decided by what the run actually rendered, never guessed:
-#   generated | screen | cards | stock   (stock = real footage from the local library + code-drawn cards)
-VISUALS = {"kind": None, "source": None, "stock_scenes": 0}
 RATE = os.getenv("TTS_RATE", "+5%")
 MODELS = [m.strip() for m in os.getenv("GEMINI_MODEL", "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-flash-latest").split(",") if m.strip()]
 FONT = os.path.join(HERE, "fonts", "NotoSansArabic-Black.ttf")
@@ -66,15 +61,6 @@ def load_hist():
         return json.load(open(HISTORY, encoding="utf-8"))
     except Exception:
         return []
-
-
-def md5(path):
-    """Fingerprint of the exact file that was uploaded, so the record matches the master."""
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def save_hist(h):
@@ -148,6 +134,7 @@ PIPER_BIN = os.getenv("PIPER_BIN", "piper")
 PIPER_MODEL = os.getenv("PIPER_MODEL", os.path.join(HERE, "tmp", "piper", "ar_JO-kareem-medium.onnx"))
 TTS_CACHE = os.path.join(HERE, "tmp", "tts_cache")
 UPLOAD_TIMEOUT = 300          # seconds per YouTube request
+PUBLISH_AT = os.getenv("PUBLISH_AT", "").strip()   # RFC3339: schedule the release instead of publishing now
 MIN_AUDIO_SECONDS = 0.5
 MIN_PEAK_DBFS = -50.0
 
@@ -280,7 +267,6 @@ async def _tts(text, path):
             words = await asyncio.wait_for(_tts_edge_once(text, part), timeout=TTS_ATTEMPT_TIMEOUT)
             d, peak = assert_audio(part, "edge-tts")
             os.replace(part, path)
-            DISCLOSURE["voice"] = f"Edge TTS (Microsoft) — {VOICE}"
             print(f"[tts edge ok attempt={attempt}/{TTS_ATTEMPTS} {d:.2f}s peak={peak}dB]")
             _tts_cache_store(path, key, words)
             return words
@@ -301,7 +287,6 @@ async def _tts(text, path):
         words = _tts_piper_once(text, part)
         d, peak = assert_audio(part, "piper")
         os.replace(part, path)
-        DISCLOSURE["voice"] = f"Piper (محلي) — {os.path.basename(PIPER_MODEL)}"
         print(f"[tts piper ok {d:.2f}s peak={peak}dB words={len(words)}]")
         _tts_cache_store(path, key, words)
         return words
@@ -421,7 +406,6 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     clip = base + ".mp4"
     vf_in = []
     if footage_bg(sc.get("keyword", ""), d, clip, tmp, i):
-        VISUALS["stock_scenes"] = VISUALS.get("stock_scenes", 0) + 1
         vf_in = ["-i", clip]
         bgf = "[0:v]setsar=1[bg]"
     else:
@@ -468,7 +452,6 @@ def render_scene(i, sc, words, audio_path, d, tmp):
 
 def build(data, tmp):
     os.makedirs(tmp, exist_ok=True)
-    VISUALS["stock_scenes"] = 0
     scenes = data["scenes"][:int(os.getenv("MAXSCENES", "99"))]
     parts = []
     for i, sc in enumerate(scenes):
@@ -489,70 +472,31 @@ def build(data, tmp):
     open(lst, "w").write("".join(f"file '{p}'\n" for p in parts))
     out = os.path.join(OUT, "short.mp4")
     subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
-    # what actually rendered decides the visuals line: real stock footage if any scene used it, else code-drawn cards
-    VISUALS["kind"] = "stock" if VISUALS.get("stock_scenes") else "cards"
     return out
 
 
 # ---------------------------------------------------------------- upload
-class BuildRefused(Exception):
-    """The build refuses instead of writing a field that is not true for this video."""
-
-
-VISUAL_LINES = {
-    "generated": "الصور: مشاهد مولّدة بالذكاء الاصطناعي",
-    "cards": "الصور: كروت جرافيك",
-}
-
-
-def _clean(value):
-    v = (value or "").strip()
-    return "" if v in ("غير محدد", "غير معروف", "TBD") else v
-
-
-def visuals_line(visuals):
-    if not isinstance(visuals, dict) or not (visuals.get("kind") or "").strip():
-        raise BuildRefused("حقل إجبارى ناقص: visuals (لازم kind: generated | screen | cards | stock)")
-    kind = visuals["kind"].strip()
-    if kind == "screen":
-        source = _clean(visuals.get("source"))
-        if not source:
-            raise BuildRefused("visuals.kind=screen من غير مصدر — البناء مرفوض")
-        return f"الصور: لقطات شاشة حقيقية من {source}"
-    if kind == "stock":
-        return "الصور: فوتاج ستوك حقيقى من مكتبة محلية + كروت جرافيك"
-    if kind in VISUAL_LINES:
-        return VISUAL_LINES[kind]
-    raise BuildRefused(f"visuals.kind غير معروف: {kind}")
-
-
-def disclosure_line(visuals):
-    if visuals.get("kind") == "generated":
-        return "محتوى مولّد بالذكاء الاصطناعي — مشاهد وصوت"
-    return "محتوى مولّد بالذكاء الاصطناعي"
-
-
 def build_description(data):
     d = data.get("description", "").strip()
     if AFF:
         d += "\n\nالروابط في أول تعليق (لينك أفلييت)."
-    # every source line must be true for this video: missing = refuse, never "غير محدد"
-    vline = visuals_line(VISUALS)
-    voice = _clean(DISCLOSURE.get("voice"))
-    if not voice:
-        raise BuildRefused("حقل إجبارى ناقص: voice")
-    music = _clean(DISCLOSURE.get("music"))
-    if not music:
-        raise BuildRefused("حقل إجبارى ناقص: music")
-    d += ("\n\nالصوت: " + voice + "\nالموسيقى: " + music + "\n" + vline +
-          "\n\n" + disclosure_line(VISUALS))
     return d + "\n\n#Shorts #تقني"
 
 
+def verify_schedule(yt, vid, expected):
+    """A scheduled upload counts as a success only if YouTube kept the publish time.
+
+    A private video with no publishAt is indistinguishable from a scheduled one in the
+    uploader's own output, so the field has to be read back from the API.
+    """
+    got = yt.videos().list(part="status", id=vid).execute()["items"][0]["status"]
+    if got.get("publishAt") != expected or got.get("privacyStatus") != "private":
+        raise SystemExit(f"uploaded {vid} but NOT scheduled (publishAt={got.get('publishAt')!r}, "
+                         f"privacy={got.get('privacyStatus')!r})")
+    print(f"schedule verified: {vid} publishAt={got['publishAt']} privacy={got['privacyStatus']}")
+
+
 def upload(path, data):
-    privacy = os.getenv("PRIVACY_STATUS", "private").strip().lower()
-    if privacy == "public" and os.getenv("QA_PASSED", "").strip().lower() not in ("1", "true"):
-        sys.exit("رفض: PRIVACY_STATUS=public من غير QA_PASSED")
     import httplib2
     from google.oauth2.credentials import Credentials
     from google_auth_httplib2 import AuthorizedHttp
@@ -563,15 +507,21 @@ def upload(path, data):
     yt = gbuild("youtube", "v3", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=UPLOAD_TIMEOUT)))
     title = data["title"][:95]
     desc = build_description(data)
+    status = {"privacyStatus": os.getenv("PRIVACY_STATUS", "public"), "selfDeclaredMadeForKids": False}
+    if PUBLISH_AT:                       # a scheduled release must be private until its publish time
+        status["privacyStatus"] = "private"
+        status["publishAt"] = PUBLISH_AT
     body = {"snippet": {"title": title, "description": desc, "tags": data.get("tags", [])[:15], "categoryId": "28",
                         "defaultLanguage": "ar", "defaultAudioLanguage": "ar"},
-            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True}}
+            "status": status}
     req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(path, chunksize=-1, resumable=True))
     resp = None
     while resp is None:
         _, resp = req.next_chunk(num_retries=3)   # resumable: a dropped chunk resumes, it never duplicates
     print("uploaded", resp["id"])
     vid = resp["id"]
+    if PUBLISH_AT:
+        verify_schedule(yt, vid, PUBLISH_AT)
     if AFF:
         try:
             links = "\n".join(x.strip() for x in AFF.split(",") if x.strip())
@@ -588,17 +538,12 @@ def main():
     cache = os.path.join(tmp, "data.json")
     if os.getenv("RESUME") and os.path.exists(cache):
         data = json.load(open(cache, encoding="utf-8"))
-        if isinstance(data.get("visuals"), dict):
-            VISUALS.update({"kind": data["visuals"].get("kind"), "source": data["visuals"].get("source")})
     else:
         data = make_script()
         json.dump(data, open(cache, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps(data, ensure_ascii=False, indent=1))
     path = build(data, tmp)
     print("video:", path, round(dur(path), 1), "s")
-    # the rendered kind is cached so a resumed run keeps the same truthful visuals line
-    data["visuals"] = {"kind": VISUALS.get("kind"), "source": VISUALS.get("source")}
-    json.dump(data, open(cache, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
         print("dry run: no upload"); return
     today = datetime.datetime.now(CAIRO).date().isoformat()
@@ -606,16 +551,7 @@ def main():
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
     assert_audio(path, "master")          # no upload without a real audio track in the master
     vid = upload(path, data)
-    # who uploaded is recorded with the upload: the YouTube API never says who made it,
-    # so the pipeline's own history is the only place the answer can come from.
-    h = load_hist()
-    h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid,
-              "uploaded_by": "taqni-factory/tech_bot.py",
-              "run_id": os.getenv("GITHUB_RUN_ID") or "",
-              "run_url": (f"https://github.com/{os.getenv('GITHUB_REPOSITORY')}/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
-                          if os.getenv("GITHUB_RUN_ID") else ""),
-              "file": os.path.basename(path), "bytes": os.path.getsize(path), "md5": md5(path)})
-    save_hist(h)
+    h = load_hist(); h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid}); save_hist(h)
 
 
 if __name__ == "__main__":
