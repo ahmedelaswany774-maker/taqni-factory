@@ -483,6 +483,9 @@ def build_description(data):
 
 
 def upload(path, data):
+    privacy = os.getenv("PRIVACY_STATUS", "private").strip().lower()
+    if privacy == "public" and os.getenv("QA_PASSED", "").strip().lower() not in ("1", "true"):
+        sys.exit("رفض: PRIVACY_STATUS=public من غير QA_PASSED")
     import httplib2
     from google.oauth2.credentials import Credentials
     from google_auth_httplib2 import AuthorizedHttp
@@ -495,7 +498,7 @@ def upload(path, data):
     desc = build_description(data)
     body = {"snippet": {"title": title, "description": desc, "tags": data.get("tags", [])[:15], "categoryId": "28",
                         "defaultLanguage": "ar", "defaultAudioLanguage": "ar"},
-            "status": {"privacyStatus": os.getenv("PRIVACY_STATUS", "public"), "selfDeclaredMadeForKids": False}}
+            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
     req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(path, chunksize=-1, resumable=True))
     resp = None
     while resp is None:

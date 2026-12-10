@@ -58,7 +58,7 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
           TTS_VOICE: ${{ vars.TTS_VOICE || 'ar-EG-ShakirNeural' }}
-          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS || 'public' }}
+          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS || 'private' }}
           TOPIC: ${{ github.event.inputs.topic || '' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || (vars.UPLOAD_ENABLED == 'true' && '0' || '1') }}
         run: python tech_bot.py
