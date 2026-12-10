@@ -524,8 +524,8 @@ def assert_text_layers():
         for png, msg, box in bad[:8]:
             print(f"[text gate] FAIL {os.path.basename(png)}: {msg} | bbox={box}")
         raise SystemExit(f"REFUSED: {len(bad)} طبقة نص خارج الحد الآمن — مفيش رفع")
-    tops=[l["box"][1] for l in TEXT_LAYERS if l["box"]]
-    bots=[l["box"][3] for l in TEXT_LAYERS if l["box"]]
+    tops=[l["box"]["top"] for l in TEXT_LAYERS if l["box"]]
+    bots=[l["box"]["bottom"] for l in TEXT_LAYERS if l["box"]]
     print(f"[text gate] PASS | {len(TEXT_LAYERS)} طبقة | أول بكسل {min(tops)} (الحد {CT.TOP_MIN}) · "
           f"آخر بكسل {max(bots)} (الحد {CT.BOTTOM_MAX})")
 
