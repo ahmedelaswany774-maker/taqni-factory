@@ -1,9 +1,11 @@
 name: Taqni Publisher
 
 on:
-  schedule:
-    - cron: "15 16 * * *"   # 18:15 Cairo
-    - cron: "45 8 * * *"    # 10:45 Cairo
+  # schedule disabled 2026-12-10 by ES-029 (تامر) — the pipeline still renders with
+  # edge-tts / ar-EG-ShakirNeural, not Ahmed's voice. Re-enable when Chatterbox is wired in.
+  # schedule:
+  #   - cron: "15 16 * * *"   # 18:15 Cairo
+  #   - cron: "45 8 * * *"    # 10:45 Cairo
   workflow_dispatch:
     inputs:
       dry_run:
