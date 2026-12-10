@@ -89,10 +89,20 @@ def main():
         fn = (v.get("fileDetails") or {}).get("fileName") or "—"
         size = (v.get("fileDetails") or {}).get("fileSize") or "—"
         dur = (v.get("contentDetails") or {}).get("duration") or "—"
-        state = "في السجل" if vid in known else "مش في السجل"
+        rec = next((h for h in hist if h.get("id") == vid), None)
+        state = "في السجل" if rec else "مش في السجل"
+        who = ""
+        if rec:
+            who = rec.get("uploaded_by") or "—"
+            if rec.get("run_url"):
+                who += f" · {rec['run_url']}"
+            elif rec.get("run_id"):
+                who += f" · run {rec['run_id']}"
         if vid not in known:
             unknown += 1
         print(f"- {pub} | {state} | {vid} | {dur} | {size} بايت | {fn}")
+        if who:
+            print(f"  رافعه: {who}")
         print(f"  {it['snippet']['title'][:80]}")
     print(f"# مش في السجل: {unknown}")
     return 0
