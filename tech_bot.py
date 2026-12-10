@@ -487,13 +487,23 @@ def verify_schedule(yt, vid, expected):
     """A scheduled upload counts as a success only if YouTube kept the publish time.
 
     A private video with no publishAt is indistinguishable from a scheduled one in the
-    uploader's own output, so the field has to be read back from the API.
+    uploader's own output, so the field has to be read back from the API. The failure text
+    names the next step so a 2am reader does not have to open a ticket.
     """
     got = yt.videos().list(part="status", id=vid).execute()["items"][0]["status"]
-    if got.get("publishAt") != expected or got.get("privacyStatus") != "private":
-        raise SystemExit(f"uploaded {vid} but NOT scheduled (publishAt={got.get('publishAt')!r}, "
-                         f"privacy={got.get('privacyStatus')!r})")
-    print(f"schedule verified: {vid} publishAt={got['publishAt']} privacy={got['privacyStatus']}")
+    actual_at, privacy = got.get("publishAt"), got.get("privacyStatus")
+    if actual_at == expected and privacy == "private":
+        print(f"schedule verified: {vid} publishAt={actual_at} privacy={privacy}")
+        return got
+    if not actual_at:
+        raise SystemExit(f"FAILED: video {vid} uploaded private but YouTube reports publishAt=<null>. "
+                         "It will never go live. Fix: set publishAt in Studio, or delete and re-upload with PUBLISH_AT set.")
+    if actual_at != expected:
+        raise SystemExit(f"FAILED: video {vid} reports publishAt={actual_at} but {expected} was requested. "
+                         "It will go live at the wrong time. Fix: correct the publish time in Studio, "
+                         "or delete and re-upload with PUBLISH_AT set.")
+    raise SystemExit(f"FAILED: video {vid} has publishAt={actual_at} but privacy={privacy}, so the schedule does not hold. "
+                     "Fix: set privacyStatus back to private in Studio, or delete and re-upload.")
 
 
 def upload(path, data):
