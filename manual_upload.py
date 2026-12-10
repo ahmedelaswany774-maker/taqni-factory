@@ -1,7 +1,11 @@
-import json, os
+import json, os, sys
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+
+privacy = os.environ.get("PRIVACY", "private").strip().lower()
+if privacy == "public" and os.getenv("QA_PASSED", "").strip().lower() not in ("1", "true"):
+    sys.exit("رفض: PRIVACY=public من غير QA_PASSED")
 
 creds = Credentials.from_authorized_user_info(json.loads(os.environ["YT_TOKEN_JSON"]))
 yt = build("youtube", "v3", credentials=creds)
@@ -14,7 +18,7 @@ body = {
         "defaultAudioLanguage": "ar",
     },
     "status": {
-        "privacyStatus": os.environ.get("PRIVACY", "public"),
+        "privacyStatus": privacy,
         "selfDeclaredMadeForKids": False,
     },
 }

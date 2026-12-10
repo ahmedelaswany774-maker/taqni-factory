@@ -14,7 +14,7 @@ on:
         default: ""
       privacy:
         description: "public / unlisted / private"
-        default: "public"
+        default: "private"
 
 permissions:
   contents: write
