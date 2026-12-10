@@ -599,6 +599,58 @@ def assert_text_layers():
           f"آخر بكسل {max(bots)} (الحد {CT.BOTTOM_MAX})")
 
 
+
+def measure_text_bands(path, samples=8):
+    """يقيس أعلى وأوطى صف فيه بكسل نص فى الماستر نفسه — بديل سجل الرندر لما الماستر ييجى جاهز.
+
+    بيرجع (top, bottom) أو None لو مقدرش يشوف نص خالص (ساعتها البوابة مش هتعدّى على العميان).
+    """
+    tmpd = os.path.join(HERE, "tmp", "textmeas")
+    os.makedirs(tmpd, exist_ok=True)
+    d = dur(path)
+    tops, bots = [], []
+    for k in range(samples):
+        t = d * (k + 0.5) / samples
+        png = os.path.join(tmpd, f"f{k}.png")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", path,
+                        "-frames:v", "1", png], check=True)
+        img = Image.open(png).convert("L")
+        small = img.resize((270, img.height))
+        rows = []
+        for y in range(small.height):
+            hist = small.crop((0, y, 270, y + 1)).histogram()
+            if sum(hist[235:]) >= 3:          # بكسل قريب من الأبيض = نص
+                rows.append(y)
+        if rows:
+            tops.append(min(rows)); bots.append(max(rows))
+    if not tops:
+        return None
+    return min(tops), max(bots)
+
+
+QA_TEXT_FIELD = "qa_text"          # تذكرة صلاح للنص: {"by":..., "at":..., "says":"..."}
+QA_TEXT_NEEDLE = "الكروت والإفصاح"  # لازم التذكرة تقول صريح إنهم اتأكدوا على البكسل
+
+
+def text_gate_for_master(path, data):
+    """بوابة النص لما الماستر جاهز: قياس بكسل على الماستر، أو تذكرة QA نص صريحة. مش الاتنين = رفض."""
+    m = measure_text_bands(path)
+    if m and CT.TOP_MIN <= m[0] and m[1] <= CT.BOTTOM_MAX:
+        print(f"[text gate] PASS (قياس على الماستر) | أول بكسل {m[0]} (الحد {CT.TOP_MIN}) · "
+              f"آخر بكسل {m[1]} (الحد {CT.BOTTOM_MAX})")
+        return
+    why = "مفيش نص اتشاف فى الماستر" if not m else f"القياس طلع {m[0]}–{m[1]} وده برّه الحد"
+    qa = data.get(QA_TEXT_FIELD) or {}
+    says = str(qa.get("says") or "")
+    if says and QA_TEXT_NEEDLE in says and str(qa.get("by") or "").strip():
+        print(f"[text gate] PASS (بتذكرة QA من {qa.get('by')}) | القياس المباشر: {why}")
+        return
+    raise SystemExit(
+        f"REFUSED: {why}، ومفيش تذكرة QA نص صريحة. المطلوب: قياس بكسل نضيف على الماستر، "
+        f"أو حقل {QA_TEXT_FIELD} فى الباكدج فيه by + says بيقول إن «{QA_TEXT_NEEDLE}» اتأكدوا على البكسل. "
+        f"مفيش رفع من غير واحد منهم.")
+
+
 def render_scene(i, sc, words, audio_path, d, tmp):
     """Returns path of scene mp4 (video+audio), length d seconds."""
     base = os.path.join(tmp, f"bg{i}")
@@ -905,6 +957,7 @@ def main():
     if master:
         path = master
         print(f"[master] الماستر المعتمد من الباكدج: {os.path.basename(path)} — مفيش رندر، الماستر بيتنشر زى ما هو")
+        text_gate_for_master(path, data)     # بوابة النص بتقيس الماستر نفسه بدل سجل الرندر
     else:
         path = build(data, tmp)
     print("video:", path, round(dur(path), 1), "s")
@@ -915,7 +968,9 @@ def main():
               open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("manifest:", man, "| clips:", len(USED_CLIPS))
     # Both pre-upload gates run in dry mode too: a dry run that skips the gates tests the wrong thing.
-    assert_text_layers()                  # البوابة الحاكمة: طبقة النص قبل أى حاجة تانية
+    if not master:
+        assert_text_layers()              # البوابة الحاكمة: طبقة النص قبل أى حاجة تانية
+                                          # (مع ماستر جاهز البوابة اتحققت منه فوق بالقياس أو بتذكرة QA)
     assert_audio(path, "master")          # no upload without a real audio track in the master
     check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
     assert_no_dead_air(path)              # صمت > ٠٫٥s بين الكروت = الفيديو بيحرق احتفاظه، مفيش رفع
