@@ -397,6 +397,8 @@ SAFE_SIDE = 65          # ٦٪ من ١٠٨٠ لكل ناحية
 SAFE_BOTTOM = 58        # ٣٪ من تحت — مساحة شريط الإفصاح
 
 
+CAPTION_TEMPLATE_VERSION = "caption_template v2 (2026-12-10, بيشوي): top 115 / bottom 1845 / side 65 / bar 1344-1536 / size_min 64"
+
 USED_CLIPS = []          # كل مقطع دخل الرندر: اسمه + md5 + المدة المستخدمة
 
 
@@ -470,7 +472,7 @@ def text_png(text, path, top=CT.TOP_MIN, size_max=120, size_min=64, fill=CT.WHIT
     return {"size": size, "lines": len(lines), "ink": box}
 
 
-def disclosure_png(path, alpha=150, size=44):
+def disclosure_png(path, alpha=190, size=48):
     """شريط الإفصاح 1344–1536 كطبقة شفافة — ستارة مش بلوك أسود على اللقطات الفاتحة."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -692,7 +694,8 @@ def main():
     assert_audio(path, "master")          # no upload without a real audio track in the master
     check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
     man = os.path.join(os.path.dirname(path) or ".", "short.manifest.json")
-    json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS},
+    json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS,
+               "caption_template_version": CAPTION_TEMPLATE_VERSION},
               open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("manifest:", man, "| clips:", len(USED_CLIPS))
     vid = upload(path, data)
