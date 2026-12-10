@@ -702,15 +702,17 @@ def main():
                "voice_engine": " + ".join(sorted(set(VOICE_ENGINES))) or "غير مسجل"},
               open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("manifest:", man, "| clips:", len(USED_CLIPS))
+    # Both pre-upload gates run in dry mode too: a dry run that skips the gates tests the wrong thing.
+    assert_audio(path, "master")          # no upload without a real audio track in the master
+    check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
         print(f"[dry run] would upload: 1 video | title: {data['title']} | "
-              f"master: {os.path.basename(path)} {dur(path):.1f}s | build: {time.time() - t0:.1f}s | no upload")
+              f"master: {os.path.basename(path)} {dur(path):.1f}s | build: {time.time() - t0:.1f}s | "
+              f"gates: audio OK, bottom-3% OK | no upload")
         return
     today = datetime.datetime.now(CAIRO).date().isoformat()
     if any(h.get("date") == today and h.get("id") for h in load_hist()):
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
-    assert_audio(path, "master")          # no upload without a real audio track in the master
-    check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
     vid = upload(path, data)
     h = load_hist(); h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid}); save_hist(h)
 
