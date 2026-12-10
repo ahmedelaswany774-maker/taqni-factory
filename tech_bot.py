@@ -483,6 +483,30 @@ def build_description(data):
     return d + "\n\n#Shorts #تقني"
 
 
+def parse_publish_at(value, now=None):
+    """Validate PUBLISH_AT before the expensive part of the run starts.
+
+    An unparseable, timezone-less or past time is knowable here, so it must never become a
+    finished video that fails at the last step.
+    """
+    from datetime import datetime, timezone, timedelta
+    raw = (value or "").strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise SystemExit(f"REFUSED: PUBLISH_AT '{raw}' is not an RFC3339 time. "
+                         "Fix: set it like 2026-12-11T10:00:00Z, or unset it to publish now.")
+    if dt.tzinfo is None:
+        raise SystemExit(f"REFUSED: PUBLISH_AT '{raw}' has no timezone, so it means nothing. "
+                         "Fix: add Z or an offset, e.g. 2026-12-11T10:00:00Z.")
+    now = now or datetime.now(timezone.utc)
+    if dt <= now + timedelta(seconds=60):
+        raise SystemExit(f"REFUSED: PUBLISH_AT '{raw}' is not in the future "
+                         f"(it is {now.strftime('%Y-%m-%dT%H:%M:%SZ')} now). "
+                         "Fix: pick a later time, or unset it to publish now.")
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def verify_schedule(yt, vid, expected):
     """A scheduled upload counts as a success only if YouTube kept the publish time.
 
@@ -543,6 +567,14 @@ def upload(path, data):
 
 
 def main():
+    global PUBLISH_AT
+    if PUBLISH_AT:
+        PUBLISH_AT = parse_publish_at(PUBLISH_AT)
+        requested = os.getenv("PRIVACY_STATUS", "").strip()
+        if requested and requested != "private":
+            raise SystemExit(f"REFUSED: PUBLISH_AT schedules a private release, but PRIVACY_STATUS is "
+                             f"'{requested}'. Fix: unset one of them.")
+        print(f"schedule: release set for {PUBLISH_AT}")
     tmp = os.path.join(HERE, "tmp")
     os.makedirs(tmp, exist_ok=True)
     cache = os.path.join(tmp, "data.json")
