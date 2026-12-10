@@ -47,6 +47,7 @@ Actions → Kids Story Publisher → Run workflow → اختار `dry_run = true
 | بوابة آخر ٣٪ (`check_bottom_strip` + `assert_bottom_clear`) | **شغال** | رندر نضيف → PASS · نسخة فيها `pollinations.ai` → REFUSED عند 2.2s |
 | قص ٣٪ من مقطع الستوك (`crop=iw:ih*0.97`) | **UNTESTED** | الكود ماشي، بس **ماتجربش على مقطع ستوك حقيقي** — مكتبة المقاطع مش موجودة محليًا. أول رندر فى البايبلاين هو اللى يثبته. لحد ساعتها مايتعاملش معاه كإنه مثبت |
 | `drive_master.py` (أرشفة الماستر قبل الرفع) | **UNTESTED** | اتعمل عليه dry-run على ملف واحد بس، ولسه مش موصول بالبايبلاين |
-| الـmanifest (`short.manifest.json`) | **شغال** | بيتكتب جنب الماستر: أسماء المقاطع + md5 لكل مقطع + المدة + md5 الماستر + `caption_template_version` |
+| الـmanifest (`short.manifest.json`) | **شغال** | بيتكتب جنب الماستر فى **كل** رندر (حتى DRY_RUN): أسماء المقاطع + md5 لكل مقطع + المدة + md5 الماستر + `caption_template_version` + **`voice_engine`** |
+| `voice_engine` | **شغال** | بيتسجل من الـrun نفسه: `edge-tts ar-EG-ShakirNeural rate=+5%` أو `piper <model>`. الكاش القديم اللى اتولد قبل الحقل ده بيطلع «cached — المحرك مش مسجل» |
 
 **القاعدة:** أى حاجة مكتوب عليها `UNTESTED` مبيتحسبش إنها شغالة، ومبتتحطش فى مسار النشر قبل ما تتجرب على بيانات حقيقية.
