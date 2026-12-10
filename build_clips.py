@@ -82,11 +82,52 @@ def download(url, path):
     os.replace(tmp, path)
 
 
+def contact_sheet(manifest, outdir, cols=5, rows=4, thumb_w=300):
+    """شيت مراجعة: شبكة أفيشات ٥×٤ مع اسم الملف تحت كل واحد. بيرجّع مسارات الصفحات."""
+    from PIL import Image, ImageDraw
+    entries = [(kw, e) for kw, lst in manifest.items() for e in lst if isinstance(e, dict)]
+    per = cols * rows
+    thumb_h = int(thumb_w * 16 / 9)
+    pad, label_h = 10, 22
+    cell_w, cell_h = thumb_w + pad * 2, thumb_h + label_h + pad * 2
+    pages = []
+    for page in range(0, max(1, (len(entries) + per - 1) // per)):
+        chunk = entries[page * per:(page + 1) * per]
+        img = Image.new("RGB", (cols * cell_w, rows * cell_h), (24, 24, 28))
+        d = ImageDraw.Draw(img)
+        for i, (kw, e) in enumerate(chunk):
+            src = os.path.join(CLIPDIR, e["file"])
+            if not os.path.exists(src):
+                continue
+            try:
+                D = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                                   "-of", "csv=p=0", src]).strip())
+                frame = os.path.join(outdir, ".thumb.png")
+                subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-ss", "%.2f" % (D * 0.3),
+                                       "-i", src, "-frames:v", "1", "-vf",
+                                       "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d"
+                                       % (thumb_w, thumb_h, thumb_w, thumb_h), frame])
+                th = Image.open(frame).convert("RGB")
+            except Exception as ex:
+                print("! thumb", e["file"], ex)
+                continue
+            cx, cy = (i % cols) * cell_w + pad, (i // cols) * cell_h + pad
+            img.paste(th, (cx, cy))
+            name = os.path.basename(e["file"])
+            d.text((cx + 2, cy + thumb_h + 4), f"{name}  [{kw}]", fill=(235, 235, 235))
+        path = os.path.join(outdir, f"clips_contact_sheet_{page + 1}.png")
+        img.save(path)
+        pages.append(path)
+        print("sheet:", path, len(chunk), "مقطع")
+    return pages
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-keyword", type=int, default=3)
     ap.add_argument("--max-mb", type=float, default=12.0)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--sheet", metavar="OUTDIR", help="اعمل contact sheet للمراجعة فى الفولدر ده")
     args = ap.parse_args()
 
     key = os.getenv("PEXELS_API_KEY", "").strip()
@@ -154,6 +195,9 @@ def main():
         json.dump(manifest, open(MANIFEST, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
     json.dump(manifest, open(MANIFEST, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    if args.sheet:
+        os.makedirs(args.sheet, exist_ok=True)
+        contact_sheet(manifest, args.sheet)
     total = sum(len(v) for v in manifest.values())
     print(f"# مكتبة: {total} مقطع فى {len(manifest)} كلمة | مضاف {added} · متخطى {skipped} · فشل {failed}")
     return 0 if total else 1
