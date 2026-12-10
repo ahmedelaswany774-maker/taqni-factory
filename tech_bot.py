@@ -372,7 +372,16 @@ def footage_bg(keyword, d, path, tmp, i):
     return True
 
 
-def text_png(text, path, size_max=150, y_center=H // 2 - 80, color=(255, 255, 255), stroke=(0, 0, 0)):
+SAFE_TOP = 115          # ٦٪ من ١٩٢٠ — الكارت والكابشن مبيعدّوش فوق منها
+SAFE_SIDE = 65          # ٦٪ من ١٠٨٠ لكل ناحية
+SAFE_BOTTOM = 58        # ٣٪ من تحت — مساحة شريط الإفصاح
+
+
+def text_png(text, path, size_max=150, y_center=H // 2 - 80, color=(255, 255, 255), stroke=(0, 0, 0),
+             strict=False):
+    """يرسم النص جوه المساحة الآمنة. strict=True → يرفض الرندر لو النص مش داخل (بدل ما يطلع مقطوع)."""
+    maxw = W - 2 * SAFE_SIDE
+    usable_h = H - SAFE_TOP - SAFE_BOTTOM
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     words = text.split()
@@ -388,11 +397,18 @@ def text_png(text, path, size_max=150, y_center=H // 2 - 80, color=(255, 255, 25
                 lines.append(" ".join(cur)); cur = [w]
         if cur:
             lines.append(" ".join(cur))
-        if (len(lines) <= 3 and max(d.textlength(ar(l), font=f) for l in lines) <= W * 0.9) or size < 56:
+        if (len(lines) <= 3 and max(d.textlength(ar(l), font=f) for l in lines) <= maxw) or size < 56:
             break
         size -= 8
     lh = int(size * 1.55)
-    y = y_center - lh * len(lines) // 2
+    block = lh * len(lines)
+    y = max(SAFE_TOP, min(y_center - block // 2, H - SAFE_BOTTOM - block))
+    if strict:
+        widest = max(d.textlength(ar(l), font=f) for l in lines)
+        if widest > maxw or block > usable_h or len(lines) > 3:
+            raise SystemExit(
+                "REFUSED: النص مش داخل المساحة الآمنة (%dpx عرض مطلوب، %dpx متاح · %d سطر، %dpx ارتفاع) — النص: %r"
+                % (int(widest), maxw, len(lines), block, text[:60]))
     for l in lines:
         t = ar(l); tw = d.textlength(t, font=f)
         d.text(((W - tw) / 2, y), t, font=f, fill=color, stroke_width=max(6, size // 10), stroke_fill=stroke)
@@ -407,7 +423,8 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     vf_in = []
     if footage_bg(sc.get("keyword", ""), d, clip, tmp, i):
         vf_in = ["-i", clip]
-        bgf = "[0:v]setsar=1[bg]"
+        # قص ٣٪ من تحت عند التركيب — علامة pollinations.ai بتتحرق جوه مقطع الستوك نفسه
+        bgf = "[0:v]crop=iw:ih*0.97:0:0,scale=%d:%d,setsar=1[bg]" % (W, H)
     else:
         bg_image(i, base + ".png")
         vf_in = ["-loop", "1", "-i", base + ".png"]
@@ -418,7 +435,7 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     overlays = []
     if sc.get("on_screen"):
         p = os.path.join(tmp, f"os{i}.png")
-        text_png(sc["on_screen"], p, size_max=120, y_center=330, color=(255, 214, 10), stroke=(20, 20, 20))
+        text_png(sc["on_screen"], p, size_max=120, y_center=330, color=(255, 214, 10), stroke=(20, 20, 20), strict=True)
         overlays.append((p, 0.0, d))
     chunks, cur = [], []
     for w in words:
