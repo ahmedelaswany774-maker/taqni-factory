@@ -677,6 +677,7 @@ def upload(path, data):
 
 def main():
     global PUBLISH_AT
+    t0 = time.time()
     if PUBLISH_AT:
         PUBLISH_AT = parse_publish_at(PUBLISH_AT)
         requested = os.getenv("PRIVACY_STATUS", "").strip()
@@ -702,7 +703,9 @@ def main():
               open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("manifest:", man, "| clips:", len(USED_CLIPS))
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
-        print("dry run: no upload"); return
+        print(f"[dry run] would upload: 1 video | title: {data['title']} | "
+              f"master: {os.path.basename(path)} {dur(path):.1f}s | build: {time.time() - t0:.1f}s | no upload")
+        return
     today = datetime.datetime.now(CAIRO).date().isoformat()
     if any(h.get("date") == today and h.get("id") for h in load_hist()):
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
