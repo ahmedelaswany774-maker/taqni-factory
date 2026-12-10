@@ -559,6 +559,60 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     return out
 
 
+
+# ---------------------------------------------------------------- dead air (ES-029)
+# كل مشهد كان بياخد dur(audio) + 0.25 وبيتحقن صمت edge-tts من الأول والآخر:
+# ١٫٣ ثانية صمت عند كل تحوّل بين كروت، والكارت بيتقلب فى نصه.
+HEAD_PAD = 0.15      # أول كلمة تبدأ فى أول ٠٫١٥ ثانية
+TAIL_PAD = 0.15      # المسافة الكلية بين الكروت = HEAD_PAD + TAIL_PAD = ٠٫٣٠ ثانية
+DEAD_AIR_LIMIT = 0.50  # أطول صمت مسموح فى الماستر — فوق كده مفيش نشر
+
+
+def _silences(path, db="-45dB", mn=0.05):
+    pr = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-vn", "-af",
+                         f"silencedetect=noise={db}:d={mn}", "-f", "null", "-"],
+                        capture_output=True, text=True)
+    out, cur = [], None
+    for ln in pr.stderr.splitlines():
+        m = re.search(r"silence_start: (-?[0-9.]+)", ln)
+        if m:
+            cur = float(m.group(1)); continue
+        m = re.search(r"silence_end: ([0-9.]+)", ln)
+        if m and cur is not None:
+            out.append((cur, float(m.group(1)))); cur = None
+    if cur is not None:
+        out.append((cur, dur(path)))
+    return out
+
+
+def normalize_audio(src, dst):
+    """يقصّ صمت edge-tts الزايد ويحط HEAD_PAD/TAIL_PAD بدله. يرجّع (dst, lead, tail)."""
+    total = dur(src)
+    sil = _silences(src)
+    lead = tail = 0.0
+    if sil and sil[0][0] <= 0.02:
+        lead = sil[0][1]
+    if sil and sil[-1][1] >= total - 0.02:
+        tail = total - sil[-1][0]
+    end = max(lead + 0.05, total - tail)
+    af = (f"atrim=start={lead:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
+          f"aresample=44100,adelay={int(HEAD_PAD * 1000)},apad=pad_dur={TAIL_PAD}")
+    subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-i", src, "-af", af,
+                           "-ac", "1", "-ar", "44100", dst])
+    return dst, lead, tail
+
+
+def assert_no_dead_air(path, limit=None):
+    """بوابة ما قبل الرفع: صمت أطول من limit فى الماستر = مفيش نشر."""
+    limit = DEAD_AIR_LIMIT if limit is None else limit
+    sil = _silences(path, mn=0.10)
+    longest = max((b - a for a, b in sil), default=0.0)
+    if longest > limit:
+        raise SystemExit("صمت %.2fs فى الماستر (الحد %.2fs) — الكارت بيتقلب فى نص الصمت"
+                         % (longest, limit))
+    print(f"[dead air] أطول صمت {longest:.2f}s — تمام (الحد {limit:.2f}s)")
+
+
 def build(data, tmp):
     os.makedirs(tmp, exist_ok=True)
     scenes = data["scenes"][:int(os.getenv("MAXSCENES", "99"))]
@@ -566,9 +620,12 @@ def build(data, tmp):
     for i, sc in enumerate(scenes):
         if os.getenv('RESUME') and os.path.exists(os.path.join(tmp, f'scene{i}.mp4')):
             parts.append(os.path.join(tmp, f'scene{i}.mp4')); continue
-        ap = os.path.join(tmp, f"a{i}.mp3")
-        words = asyncio.run(_tts(sc["narration"], ap))
-        d = dur(ap) + 0.25
+        raw = os.path.join(tmp, f"a{i}.mp3")
+        words = asyncio.run(_tts(sc["narration"], raw))
+        ap, lead, _ = normalize_audio(raw, os.path.join(tmp, f"a{i}.wav"))
+        words = [(w, max(0.0, s0 - lead + HEAD_PAD), max(0.0, e0 - lead + HEAD_PAD))
+                 for (w, s0, e0) in words]
+        d = dur(ap)
         parts.append(render_scene(i, sc, words, ap, d, tmp))
     # Every scene's narration is checked once more here: a resumed scene may already carry its audio,
     # and a scene that came back silent must stop the run before anything is assembled or uploaded.
@@ -705,6 +762,7 @@ def main():
     # Both pre-upload gates run in dry mode too: a dry run that skips the gates tests the wrong thing.
     assert_audio(path, "master")          # no upload without a real audio track in the master
     check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
+    assert_no_dead_air(path)              # صمت > ٠٫٥s بين الكروت = الفيديو بيحرق احتفاظه، مفيش رفع
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
         print(f"[dry run] would upload: 1 video | title: {data['title']} | "
               f"master: {os.path.basename(path)} {dur(path):.1f}s | build: {time.time() - t0:.1f}s | "
