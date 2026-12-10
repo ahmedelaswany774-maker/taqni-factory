@@ -53,10 +53,49 @@ def api(path, params, tok):
     return json.load(urllib.request.urlopen(req, timeout=30))
 
 
+def check_conflicts(tok, uploads, min_gap_hours=2.0, days=8, scan=50):
+    """Flag pairs of videos on the same channel whose publish times are closer
+    than min_gap_hours. Uses publishAt for scheduled videos (private+publishAt),
+    publishedAt otherwise, so a conflict is caught before it happens."""
+    ids, nxt = [], None
+    while len(ids) < scan:
+        pr = {"part": "contentDetails", "playlistId": uploads, "maxResults": 50}
+        if nxt:
+            pr["pageToken"] = nxt
+        r = api("playlistItems", pr, tok)
+        ids += [i["contentDetails"]["videoId"] for i in r["items"]]
+        nxt = r.get("nextPageToken")
+        if not nxt:
+            break
+    rows = []
+    for i in range(0, len(ids), 50):
+        for v in api("videos", {"part": "snippet,status", "id": ",".join(ids[i:i + 50])}, tok)["items"]:
+            st = v["status"]
+            eff = st.get("publishAt") or v["snippet"]["publishedAt"]
+            rows.append((datetime.strptime(eff, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc),
+                         v["id"], st.get("privacyStatus"), v["snippet"]["title"][:60]))
+    rows.sort()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    out = []
+    for a, b in zip(rows, rows[1:]):
+        gap = (b[0] - a[0]).total_seconds() / 3600.0
+        if gap < min_gap_hours and b[0] >= cutoff:
+            out.append((gap, a, b))
+    print(f"## تعارض جدولة (أقل من {min_gap_hours} ساعة) — آخر {days} يوم والمجدول")
+    if not out:
+        print("# مفيش تعارض")
+    for gap, a, b in out:
+        print(f"- ⚠ {gap:.2f} ساعة | {a[0]:%m-%d %H:%M}Z {a[1]} ({a[2]}) {a[3]}")
+        print(f"      -> {b[0]:%m-%d %H:%M}Z {b[1]} ({b[2]}) {b[3]}")
+    return len(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=int, default=48)
     ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--conflict-hours", type=float, default=2.0)
+    ap.add_argument("--no-conflicts", action="store_true")
     args = ap.parse_args()
 
     tok = access_token()
@@ -105,6 +144,9 @@ def main():
             print(f"  رافعه: {who}")
         print(f"  {it['snippet']['title'][:80]}")
     print(f"# مش في السجل: {unknown}")
+    if not args.no_conflicts:
+        n = check_conflicts(tok, uploads, min_gap_hours=args.conflict_hours)
+        print(f"# تعارضات: {n}")
     return 0
 
 
