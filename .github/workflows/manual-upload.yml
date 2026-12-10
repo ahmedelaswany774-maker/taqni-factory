@@ -1,0 +1,40 @@
+name: Manual Video Upload
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Direct URL to the mp4"
+        required: true
+      title:
+        description: "Video title"
+        required: true
+      description:
+        description: "Video description"
+        default: ""
+      privacy:
+        description: "public / unlisted / private"
+        default: "public"
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install google-api-python-client
+      - name: Download video
+        run: curl -sL "${{ github.event.inputs.video_url }}" -o video.mp4 && ls -la video.mp4
+      - name: Upload to YouTube
+        env:
+          YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
+          TITLE: ${{ github.event.inputs.title }}
+          DESC: ${{ github.event.inputs.description }}
+          PRIVACY: ${{ github.event.inputs.privacy }}
+        run: python manual_upload.py
