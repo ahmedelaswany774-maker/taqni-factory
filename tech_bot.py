@@ -873,6 +873,8 @@ def verify_schedule(yt, vid, expected):
 
 
 def upload(path, data):
+    # الجيت جوه دالة الرفع نفسها مش فى الـCLI: أى مسار بيوصل لـupload() بيعدّى من هنا
+    assert_pixels(path)
     import httplib2
     from google.oauth2.credentials import Credentials
     from google_auth_httplib2 import AuthorizedHttp
@@ -912,23 +914,23 @@ def upload(path, data):
 
 # ---------------------------------------------------------------- pixel gate (ES-029)
 def assert_pixels(path):
-    """فحص نهائى للتحقق — الشريط حاكم، والنزيف فى الهامش إشارة مش بوابة.
+    """بوابة البكسل الحاكمة — أى FAIL من qa_pixels يمنع الرفع، بما فيه نزيف الحواف.
 
-    البوابة الحاكمة على النص هى assert_text_layers(). هنا نتأكد إن شريط الإفصاح
-    فى مكانه (1344–1536). النزيف بيتطبع للمراجعة ومش بيمنع الرفع.
+    الشريط برّه مكانه = رفض، ونص/رسم بيتقص عند أى حافة = رفض برضه. البوابة كانت
+    بتطبع النزيف وتكمّل، وده اللي عدّى PkL63h6wOTQ بحواف مقطوعة.
     """
     import qa_pixels
     r = qa_pixels.check(path)
     b = r.get("bleed") or {}
-    strip_problems = [x for x in (r.get("reasons") or []) if "strip" in x]
     print(f"[qa_pixels] verify | bleed top {b.get('top')}% · bottom {b.get('bottom')}% · "
           f"left {b.get('left')}% · right {b.get('right')}% | strip {r.get('strip')} "
           f"(المسموح {r.get('strip_gate')})")
-    if strip_problems:
-        for reason in strip_problems:
+    if r.get("verdict") != "PASS":
+        reasons = r.get("reasons") or ["فشل من غير سبب مفسّر"]
+        for reason in reasons:
             print(f"[qa_pixels] سبب: {reason}")
-        raise SystemExit("REFUSED: شريط الإفصاح برّه مكانه — مفيش رفع")
-    print("[qa_pixels] PASS (الشريط فى مكانه) — النزيف فى الهامش للتحقق بس")
+        raise SystemExit("REFUSED: الماستر ما عدّاش بوابة البكسل (%s) — مفيش رفع" % "; ".join(reasons))
+    print("[qa_pixels] PASS — الشريط فى مكانه ومفيش نزيف فى الهامش")
 
 def main():
     global PUBLISH_AT
