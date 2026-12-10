@@ -108,6 +108,47 @@ def gemini(prompt):
     raise RuntimeError(f"gemini failed: {last}")
 
 
+def load_package(path):
+    """اقرا باكدج معتمد واستخدم كلامه بالحرف.
+
+    البايبلاين ممنوع يخترع عنوان أو وصف أو تاجز لحلقة ليها باكدج معتمد: العنوان المتولّد
+    وعد تانى غير اللي القناة اعتمدته. فلو الباكدج ناقص حاجة بنرفض، مش بنولّدها.
+    """
+    p = path if os.path.isabs(path) else os.path.join(HERE, path)
+    if not os.path.exists(p):
+        raise SystemExit(f"REFUSED: PACKAGE '{path}' مش موجود. "
+                         f"Fix: مرّر مسار ملف الباكدج من جوه الريبو، مثال scripts/tq002.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        raise SystemExit(f"REFUSED: PACKAGE '{path}' مش JSON صالح ({e}).")
+    if not isinstance(data, dict):
+        raise SystemExit(f"REFUSED: PACKAGE '{path}' لازم يكون object JSON.")
+    missing = [k for k in ("title", "description", "tags", "scenes") if not data.get(k)]
+    if missing:
+        raise SystemExit(f"REFUSED: الباكدج '{path}' ناقصه: {', '.join(missing)}. "
+                         f"ممنوع نولّدهم من عندنا — الباكدج لازم يجيبهم بالحرف.")
+    title = str(data["title"]).strip()
+    if len(title) > 100:
+        raise SystemExit(f"REFUSED: عنوان الباكدج {len(title)} حرف — حد يوتيوب ١٠٠. "
+                         f"قصّه فى الباكدج نفسه، مش فى الكود.")
+    if not isinstance(data["tags"], list) or not all(isinstance(t, str) for t in data["tags"]):
+        raise SystemExit(f"REFUSED: tags فى الباكدج لازم تكون ليستة كلمات.")
+    if len(data["tags"]) > 15:
+        raise SystemExit(f"REFUSED: الباكدج فيه {len(data['tags'])} تاج — يوتيوب بياخد ١٥.")
+    if not isinstance(data["description"], str) or not data["description"].strip():
+        raise SystemExit(f"REFUSED: وصف الباكدج لازم يكون نص.")
+    scenes = [s for s in data["scenes"] if str(s.get("narration", "")).strip()]
+    if len(scenes) < 4:
+        raise SystemExit(f"REFUSED: الباكدج فيه {len(scenes)} مشهد منطوق — الحد الأدنى ٤.")
+    data["scenes"] = scenes
+    data["_source"] = "package"          # العلامة اللي بتمنع أى إضافة أو توليد بعد كده
+    data["_package"] = path
+    data.setdefault("_pillar", data.get("pillar") or "package")
+    return data
+
+
 def make_script():
     hist = load_hist()
     used = [h["title"] for h in hist[-60:]]
@@ -154,6 +195,7 @@ PIPER_BIN = os.getenv("PIPER_BIN", "piper")
 PIPER_MODEL = os.getenv("PIPER_MODEL", os.path.join(HERE, "tmp", "piper", "ar_JO-kareem-medium.onnx"))
 TTS_CACHE = os.path.join(HERE, "tmp", "tts_cache")
 UPLOAD_TIMEOUT = 300          # seconds per YouTube request
+PACKAGE = os.getenv("PACKAGE", "").strip()   # ملف باكدج معتمد: عنوانه ووصفه وتاجزه بيتستخدموا بالحرف
 PUBLISH_AT = os.getenv("PUBLISH_AT", "").strip()   # RFC3339: schedule the release instead of publishing now
 MIN_AUDIO_SECONDS = 0.5
 MIN_PEAK_DBFS = -50.0
@@ -697,6 +739,8 @@ def build(data, tmp):
 # ---------------------------------------------------------------- upload
 def build_description(data):
     d = data.get("description", "").strip()
+    if data.get("_source") == "package":
+        return d                      # كلام الباكدج بالحرف: مفيش هاشتاج ولا سطر بنضيفه من عندنا
     if AFF:
         d += "\n\nالروابط في أول تعليق (لينك أفلييت)."
     return d + "\n\n#Shorts #تقني"
@@ -758,7 +802,9 @@ def upload(path, data):
     creds = Credentials.from_authorized_user_info(json.loads(os.environ["YT_TOKEN_JSON"]))
     # every YouTube call gets a hard timeout: a stalled upload must fail the run, not hang it
     yt = gbuild("youtube", "v3", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=UPLOAD_TIMEOUT)))
-    title = data["title"][:95]
+    raw_title = str(data.get("title", "")).strip()
+    # الباكدج محسوب بالحرف: بنرفض بدل ما نقص منه
+    title = raw_title if data.get("_source") == "package" else raw_title[:95]
     desc = build_description(data)
     status = {"privacyStatus": os.getenv("PRIVACY_STATUS", "public"), "selfDeclaredMadeForKids": False}
     if PUBLISH_AT:                       # a scheduled release must be private until its publish time
@@ -818,7 +864,11 @@ def main():
     tmp = os.path.join(HERE, "tmp")
     os.makedirs(tmp, exist_ok=True)
     cache = os.path.join(tmp, "data.json")
-    if os.getenv("RESUME") and os.path.exists(cache):
+    if PACKAGE:
+        data = load_package(PACKAGE)
+        print(f"[package] {PACKAGE} — العنوان والوصف والتاجز من الباكدج بالحرف (مفيش توليد)")
+        json.dump(data, open(cache, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    elif os.getenv("RESUME") and os.path.exists(cache):
         data = json.load(open(cache, encoding="utf-8"))
     else:
         data = make_script()

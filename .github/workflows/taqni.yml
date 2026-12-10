@@ -15,6 +15,9 @@ on:
       topic:
         description: "Optional topic override"
         default: ""
+      package:
+        description: "Approved package JSON (e.g. scripts/tq002.json) — title/description/tags used verbatim, nothing generated"
+        default: ""
 
 permissions:
   contents: write
@@ -62,6 +65,7 @@ jobs:
           TTS_VOICE: ${{ vars.TTS_VOICE || 'ar-EG-ShakirNeural' }}
           PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS || 'private' }}
           TOPIC: ${{ github.event.inputs.topic || '' }}
+          PACKAGE: ${{ github.event.inputs.package || '' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || (vars.UPLOAD_ENABLED == 'true' && '0' || '1') }}
         run: python tech_bot.py
       - name: Save history
