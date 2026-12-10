@@ -1,0 +1,36 @@
+name: voice-chatterbox
+
+# صوت بس — مفيش نشر، مفيش رفع على يوتيوب. بيتشغّل بالإيد.
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: "أرقام المشاهد مفصولة بمسافة (فاضى = كل المشاهد)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install (CPU torch + chatterbox)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchaudio==2.6.0
+          pip install chatterbox-tts==0.1.7 safetensors huggingface_hub
+      - name: Generate voice
+        run: |
+          python scripts/voice_chatterbox.py --scenes "${{ github.event.inputs.scenes }}" --out voice_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-wavs
+          path: voice_out
+          if-no-files-found: error
