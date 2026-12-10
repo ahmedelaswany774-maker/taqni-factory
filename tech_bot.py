@@ -125,7 +125,9 @@ def load_package(path):
         raise SystemExit(f"REFUSED: PACKAGE '{path}' مش JSON صالح ({e}).")
     if not isinstance(data, dict):
         raise SystemExit(f"REFUSED: PACKAGE '{path}' لازم يكون object JSON.")
-    missing = [k for k in ("title", "description", "tags", "scenes") if not data.get(k)]
+    has_master = bool(str(data.get("master") or "").strip())
+    required = ("title", "description", "tags") if has_master else ("title", "description", "tags", "scenes")
+    missing = [k for k in required if not data.get(k)]
     if missing:
         raise SystemExit(f"REFUSED: الباكدج '{path}' ناقصه: {', '.join(missing)}. "
                          f"ممنوع نولّدهم من عندنا — الباكدج لازم يجيبهم بالحرف.")
@@ -139,14 +141,39 @@ def load_package(path):
         raise SystemExit(f"REFUSED: الباكدج فيه {len(data['tags'])} تاج — يوتيوب بياخد ١٥.")
     if not isinstance(data["description"], str) or not data["description"].strip():
         raise SystemExit(f"REFUSED: وصف الباكدج لازم يكون نص.")
-    scenes = [s for s in data["scenes"] if str(s.get("narration", "")).strip()]
-    if len(scenes) < 4:
-        raise SystemExit(f"REFUSED: الباكدج فيه {len(scenes)} مشهد منطوق — الحد الأدنى ٤.")
-    data["scenes"] = scenes
+    if not has_master:
+        scenes = [s for s in data["scenes"] if str(s.get("narration", "")).strip()]
+        if len(scenes) < 4:
+            raise SystemExit(f"REFUSED: الباكدج فيه {len(scenes)} مشهد منطوق — الحد الأدنى ٤.")
+        data["scenes"] = scenes
     data["_source"] = "package"          # العلامة اللي بتمنع أى إضافة أو توليد بعد كده
     data["_package"] = path
     data.setdefault("_pillar", data.get("pillar") or "package")
     return data
+
+
+def package_master(data):
+    """مسار الماستر المعتمد لو الباكدج بيسميه، وإلا None.
+
+    الحلقة اللي صاحبها رندر ماستر معتمد مش المفروض البايبلاين يعيد رندرها: الماستر
+    بيتنشر زي ما هو بالعنوان والوصف والتاجز بتوع الباكدج. لو الباكدج سمّى ملف مش موجود
+    بنرفض، مش بنرندر نسخة تانية بصمت.
+    """
+    m = str(data.get("master") or "").strip()
+    if not m:
+        return None
+    path = m if os.path.isabs(m) else os.path.join(HERE, m)
+    if not os.path.exists(path):
+        raise SystemExit(f"REFUSED: الباكدج بيسمّى ماستر '{m}' ومش موجود. "
+                         f"Fix: حط الملف فى الريبو بنفس المسار، أو شيل حقل master لو عايز رندر جديد.")
+    want = str(data.get("md5") or "").strip().lower()
+    if want:
+        got = _md5(path).strip().lower()
+        if got != want:
+            raise SystemExit(f"REFUSED: الماستر '{m}' بصمة md5 مختلفة عن اللي فى الباكدج. "
+                             f"الباكدج {want} — الملف {got}. مفيش رفع لماستر مش هو المعتمد.")
+        print(f"[master] md5 مطابق للباكدج: {want}")
+    return path
 
 
 def make_script():
@@ -874,7 +901,12 @@ def main():
         data = make_script()
         json.dump(data, open(cache, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps(data, ensure_ascii=False, indent=1))
-    path = build(data, tmp)
+    master = package_master(data) if data.get("_source") == "package" else None
+    if master:
+        path = master
+        print(f"[master] الماستر المعتمد من الباكدج: {os.path.basename(path)} — مفيش رندر، الماستر بيتنشر زى ما هو")
+    else:
+        path = build(data, tmp)
     print("video:", path, round(dur(path), 1), "s")
     man = os.path.join(os.path.dirname(path) or ".", "short.manifest.json")
     json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS,
