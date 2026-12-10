@@ -760,6 +760,31 @@ def upload(path, data):
     return vid
 
 
+# ---------------------------------------------------------------- pixel gate (ES-029)
+def assert_pixels(path):
+    """بوابة البكسل: نص/عنصر بيتقص من حواف الكادر = مفيش رفع.
+
+    qa_pixels ملف بيقيس؛ البوابة هنا هى اللى بتمنع. أى FAIL = SystemExit (كود غير صفر).
+    """
+    import qa_pixels
+    r = qa_pixels.check(path)
+    b = r.get("bleed") or {}
+    if r.get("verdict") != "PASS":
+        print(f"[qa_pixels] FAIL | size {r.get('size')} | frames {r.get('frames')}")
+        print(f"[qa_pixels] bleed %%: top {b.get('top')} · bottom {b.get('bottom')} · "
+              f"left {b.get('left')} · right {b.get('right')} — الحد {qa_pixels.BLEED_MAX * 100:.2f}%%")
+        print(f"[qa_pixels] strip {r.get('strip')} — المسموح {r.get('strip_gate')}")
+        wf = r.get("worst_frame")
+        if wf:
+            print(f"[qa_pixels] أسوأ فريم t={wf[0]:.2f}s | top {wf[1] * 100:.2f}% · bottom {wf[2] * 100:.2f}% · "
+                  f"left {wf[3] * 100:.2f}% · right {wf[4] * 100:.2f}%")
+        for reason in r.get("reasons") or []:
+            print(f"[qa_pixels] سبب: {reason}")
+        raise SystemExit("REFUSED: بوابة البكسل فشلت — الماستر مش هيت uploaded")
+    print(f"[qa_pixels] PASS | bleed top {b.get('top')}% · bottom {b.get('bottom')}% · "
+          f"left {b.get('left')}% · right {b.get('right')}% | strip {r.get('strip')}")
+
+
 def main():
     global PUBLISH_AT
     t0 = time.time()
@@ -791,10 +816,11 @@ def main():
     assert_audio(path, "master")          # no upload without a real audio track in the master
     check_bottom_strip(path)              # بوابة آخر ٣٪ قبل الرفع — أى علامة أو نص برّه القالب = مفيش رفع
     assert_no_dead_air(path)              # صمت > ٠٫٥s بين الكروت = الفيديو بيحرق احتفاظه، مفيش رفع
+    assert_pixels(path)                   # بوابة البكسل — نص بيتقص من الحواف = مفيش رفع
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
         print(f"[dry run] would upload: 1 video | title: {data['title']} | "
               f"master: {os.path.basename(path)} {dur(path):.1f}s | build: {time.time() - t0:.1f}s | "
-              f"gates: audio OK, bottom-3% OK | no upload")
+              f"gates: audio OK, bottom-3% OK, pixels OK | no upload")
         return
     today = datetime.datetime.now(CAIRO).date().isoformat()
     if any(h.get("date") == today and h.get("id") for h in load_hist()):
