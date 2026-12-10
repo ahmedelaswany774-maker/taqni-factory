@@ -16,7 +16,10 @@ HISTORY = os.path.join(HERE, "history.json")
 W, H = 1080, 1920
 VOICE = os.getenv("TTS_VOICE", "ar-EG-ShakirNeural")
 # disclosure lines for the video description: filled in by the run itself, never guessed
-DISCLOSURE = {"voice": None, "music": "مفيش (تعليق صوتي فقط)", "visuals": None}
+DISCLOSURE = {"voice": None, "music": "مفيش (تعليق صوتي فقط)"}
+# visuals is mandatory and decided by what the run actually rendered, never guessed:
+#   generated | screen | cards | stock   (stock = real footage from the local library + code-drawn cards)
+VISUALS = {"kind": None, "source": None, "stock_scenes": 0}
 RATE = os.getenv("TTS_RATE", "+5%")
 MODELS = [m.strip() for m in os.getenv("GEMINI_MODEL", "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-flash-latest").split(",") if m.strip()]
 FONT = os.path.join(HERE, "fonts", "NotoSansArabic-Black.ttf")
@@ -409,6 +412,7 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     clip = base + ".mp4"
     vf_in = []
     if footage_bg(sc.get("keyword", ""), d, clip, tmp, i):
+        VISUALS["stock_scenes"] = VISUALS.get("stock_scenes", 0) + 1
         vf_in = ["-i", clip]
         bgf = "[0:v]setsar=1[bg]"
     else:
@@ -455,8 +459,7 @@ def render_scene(i, sc, words, audio_path, d, tmp):
 
 def build(data, tmp):
     os.makedirs(tmp, exist_ok=True)
-    DISCLOSURE["visuals"] = ("فوتاج ستوك من المكتبة المحلية وكروت نص مرسومة بالكود"
-                             if lib() else "كروت نص مرسومة بالكود")
+    VISUALS["stock_scenes"] = 0
     scenes = data["scenes"][:int(os.getenv("MAXSCENES", "99"))]
     parts = []
     for i, sc in enumerate(scenes):
@@ -477,19 +480,63 @@ def build(data, tmp):
     open(lst, "w").write("".join(f"file '{p}'\n" for p in parts))
     out = os.path.join(OUT, "short.mp4")
     subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
+    # what actually rendered decides the visuals line: real stock footage if any scene used it, else code-drawn cards
+    VISUALS["kind"] = "stock" if VISUALS.get("stock_scenes") else "cards"
     return out
 
 
 # ---------------------------------------------------------------- upload
+class BuildRefused(Exception):
+    """The build refuses instead of writing a field that is not true for this video."""
+
+
+VISUAL_LINES = {
+    "generated": "الصور: مشاهد مولّدة بالذكاء الاصطناعي",
+    "cards": "الصور: كروت جرافيك",
+}
+
+
+def _clean(value):
+    v = (value or "").strip()
+    return "" if v in ("غير محدد", "غير معروف", "TBD") else v
+
+
+def visuals_line(visuals):
+    if not isinstance(visuals, dict) or not (visuals.get("kind") or "").strip():
+        raise BuildRefused("حقل إجبارى ناقص: visuals (لازم kind: generated | screen | cards | stock)")
+    kind = visuals["kind"].strip()
+    if kind == "screen":
+        source = _clean(visuals.get("source"))
+        if not source:
+            raise BuildRefused("visuals.kind=screen من غير مصدر — البناء مرفوض")
+        return f"الصور: لقطات شاشة حقيقية من {source}"
+    if kind == "stock":
+        return "الصور: فوتاج ستوك حقيقى من مكتبة محلية + كروت جرافيك"
+    if kind in VISUAL_LINES:
+        return VISUAL_LINES[kind]
+    raise BuildRefused(f"visuals.kind غير معروف: {kind}")
+
+
+def disclosure_line(visuals):
+    if visuals.get("kind") == "generated":
+        return "محتوى مولّد بالذكاء الاصطناعي — مشاهد وصوت"
+    return "محتوى مولّد بالذكاء الاصطناعي"
+
+
 def build_description(data):
     d = data.get("description", "").strip()
     if AFF:
         d += "\n\nالروابط في أول تعليق (لينك أفلييت)."
-    # disclosure: every line says where it came from; anything the run did not establish says غير محدد
-    d += ("\n\nالصوت: " + (DISCLOSURE.get("voice") or "غير محدد") +
-          "\nالموسيقى: " + (DISCLOSURE.get("music") or "غير محدد") +
-          "\nالصور: " + (DISCLOSURE.get("visuals") or "غير محدد") +
-          "\n\nمحتوى مولّد بالذكاء الاصطناعي")
+    # every source line must be true for this video: missing = refuse, never "غير محدد"
+    vline = visuals_line(VISUALS)
+    voice = _clean(DISCLOSURE.get("voice"))
+    if not voice:
+        raise BuildRefused("حقل إجبارى ناقص: voice")
+    music = _clean(DISCLOSURE.get("music"))
+    if not music:
+        raise BuildRefused("حقل إجبارى ناقص: music")
+    d += ("\n\nالصوت: " + voice + "\nالموسيقى: " + music + "\n" + vline +
+          "\n\n" + disclosure_line(VISUALS))
     return d + "\n\n#Shorts #تقني"
 
 
@@ -532,12 +579,17 @@ def main():
     cache = os.path.join(tmp, "data.json")
     if os.getenv("RESUME") and os.path.exists(cache):
         data = json.load(open(cache, encoding="utf-8"))
+        if isinstance(data.get("visuals"), dict):
+            VISUALS.update({"kind": data["visuals"].get("kind"), "source": data["visuals"].get("source")})
     else:
         data = make_script()
         json.dump(data, open(cache, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps(data, ensure_ascii=False, indent=1))
     path = build(data, tmp)
     print("video:", path, round(dur(path), 1), "s")
+    # the rendered kind is cached so a resumed run keeps the same truthful visuals line
+    data["visuals"] = {"kind": VISUALS.get("kind"), "source": VISUALS.get("source")}
+    json.dump(data, open(cache, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if os.getenv("DRY_RUN", "1").strip().lower() in ("1", "true"):
         print("dry run: no upload"); return
     today = datetime.datetime.now(CAIRO).date().isoformat()
