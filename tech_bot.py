@@ -479,7 +479,7 @@ def text_png(text, path, top=CT.TOP_MIN, size_max=120, size_min=64, fill=CT.WHIT
     flat = Image.new("RGB", (W, H), (0, 0, 0))
     flat.paste(img, (0, 0), img)
     box = CT.check(flat, top=top, bottom_max=bottom_max, fill=fill)   # يقيس بعد الرسم ويرفع لو خرجت عن الحدود
-    TEXT_LAYERS.append({"png": path, "box": box, "top": top, "bottom_max": bottom_max})
+    TEXT_LAYERS.append({"png": path, "box": box, "top": top, "bottom_max": bottom_max, "fill": fill})
     return {"size": size, "lines": len(lines), "ink": box}
 
 
@@ -517,7 +517,7 @@ def assert_text_layers():
     for lay in TEXT_LAYERS:
         img = Image.open(lay["png"]).convert("RGBA")
         try:
-            CT.check(img, top=lay["top"], bottom_max=lay["bottom_max"], fill=CT.FILL)
+            CT.check(img, top=lay["top"], bottom_max=lay["bottom_max"], fill=lay["fill"])
         except CT.CaptionError as e:
             bad.append((lay["png"], str(e), lay["box"]))
     if bad:
