@@ -15,6 +15,8 @@ OUT = os.path.join(HERE, "out"); os.makedirs(OUT, exist_ok=True)
 HISTORY = os.path.join(HERE, "history.json")
 W, H = 1080, 1920
 VOICE = os.getenv("TTS_VOICE", "ar-EG-ShakirNeural")
+# disclosure lines for the video description: filled in by the run itself, never guessed
+DISCLOSURE = {"voice": None, "music": "مفيش (تعليق صوتي فقط)", "visuals": None}
 RATE = os.getenv("TTS_RATE", "+5%")
 MODELS = [m.strip() for m in os.getenv("GEMINI_MODEL", "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-flash-latest").split(",") if m.strip()]
 FONT = os.path.join(HERE, "fonts", "NotoSansArabic-Black.ttf")
@@ -266,6 +268,7 @@ async def _tts(text, path):
             words = await asyncio.wait_for(_tts_edge_once(text, part), timeout=TTS_ATTEMPT_TIMEOUT)
             d, peak = assert_audio(part, "edge-tts")
             os.replace(part, path)
+            DISCLOSURE["voice"] = f"Edge TTS (Microsoft) — {VOICE}"
             print(f"[tts edge ok attempt={attempt}/{TTS_ATTEMPTS} {d:.2f}s peak={peak}dB]")
             _tts_cache_store(path, key, words)
             return words
@@ -286,6 +289,7 @@ async def _tts(text, path):
         words = _tts_piper_once(text, part)
         d, peak = assert_audio(part, "piper")
         os.replace(part, path)
+        DISCLOSURE["voice"] = f"Piper (محلي) — {os.path.basename(PIPER_MODEL)}"
         print(f"[tts piper ok {d:.2f}s peak={peak}dB words={len(words)}]")
         _tts_cache_store(path, key, words)
         return words
@@ -451,6 +455,8 @@ def render_scene(i, sc, words, audio_path, d, tmp):
 
 def build(data, tmp):
     os.makedirs(tmp, exist_ok=True)
+    DISCLOSURE["visuals"] = ("فوتاج ستوك من المكتبة المحلية وكروت نص مرسومة بالكود"
+                             if lib() else "كروت نص مرسومة بالكود")
     scenes = data["scenes"][:int(os.getenv("MAXSCENES", "99"))]
     parts = []
     for i, sc in enumerate(scenes):
@@ -479,6 +485,11 @@ def build_description(data):
     d = data.get("description", "").strip()
     if AFF:
         d += "\n\nالروابط في أول تعليق (لينك أفلييت)."
+    # disclosure: every line says where it came from; anything the run did not establish says غير محدد
+    d += ("\n\nالصوت: " + (DISCLOSURE.get("voice") or "غير محدد") +
+          "\nالموسيقى: " + (DISCLOSURE.get("music") or "غير محدد") +
+          "\nالصور: " + (DISCLOSURE.get("visuals") or "غير محدد") +
+          "\n\nمحتوى مولّد بالذكاء الاصطناعي")
     return d + "\n\n#Shorts #تقني"
 
 
@@ -498,7 +509,7 @@ def upload(path, data):
     desc = build_description(data)
     body = {"snippet": {"title": title, "description": desc, "tags": data.get("tags", [])[:15], "categoryId": "28",
                         "defaultLanguage": "ar", "defaultAudioLanguage": "ar"},
-            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
+            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True}}
     req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(path, chunksize=-1, resumable=True))
     resp = None
     while resp is None:
