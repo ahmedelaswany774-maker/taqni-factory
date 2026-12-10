@@ -68,6 +68,15 @@ def load_hist():
         return []
 
 
+def md5(path):
+    """Fingerprint of the exact file that was uploaded, so the record matches the master."""
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def save_hist(h):
     json.dump(h[-300:], open(HISTORY, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
@@ -597,7 +606,16 @@ def main():
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
     assert_audio(path, "master")          # no upload without a real audio track in the master
     vid = upload(path, data)
-    h = load_hist(); h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid}); save_hist(h)
+    # who uploaded is recorded with the upload: the YouTube API never says who made it,
+    # so the pipeline's own history is the only place the answer can come from.
+    h = load_hist()
+    h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid,
+              "uploaded_by": "taqni-factory/tech_bot.py",
+              "run_id": os.getenv("GITHUB_RUN_ID") or "",
+              "run_url": (f"https://github.com/{os.getenv('GITHUB_REPOSITORY')}/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
+                          if os.getenv("GITHUB_RUN_ID") else ""),
+              "file": os.path.basename(path), "bytes": os.path.getsize(path), "md5": md5(path)})
+    save_hist(h)
 
 
 if __name__ == "__main__":
