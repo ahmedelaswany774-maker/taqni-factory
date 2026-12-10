@@ -103,7 +103,8 @@ def gemini(prompt):
                 txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(re.sub(r"^```json|```$", "", txt.strip()).strip())
             except Exception as e:
-                last = e; print(f"[gemini:{model}] {type(e).__name__}"); time.sleep(8 * (t + 1))
+                code = getattr(getattr(e, "response", None), "status_code", "")
+                last = e; print(f"[gemini:{model}] {type(e).__name__} {code}".rstrip()); time.sleep(8 * (t + 1))
     raise RuntimeError(f"gemini failed: {last}")
 
 
