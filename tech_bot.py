@@ -565,6 +565,7 @@ def render_scene(i, sc, words, audio_path, d, tmp):
 # ١٫٣ ثانية صمت عند كل تحوّل بين كروت، والكارت بيتقلب فى نصه.
 HEAD_PAD = 0.15      # أول كلمة تبدأ فى أول ٠٫١٥ ثانية
 TAIL_PAD = 0.15      # المسافة الكلية بين الكروت = HEAD_PAD + TAIL_PAD = ٠٫٣٠ ثانية
+MAX_INTERNAL_GAP = 0.30  # أطول وقفة جوه المشهد — edge-tts بيسيب ٠٫٥ ثانية بين الجمل
 DEAD_AIR_LIMIT = 0.50  # أطول صمت مسموح فى الماستر — فوق كده مفيش نشر
 
 
@@ -586,20 +587,47 @@ def _silences(path, db="-45dB", mn=0.05):
 
 
 def normalize_audio(src, dst):
-    """يقصّ صمت edge-tts الزايد ويحط HEAD_PAD/TAIL_PAD بدله. يرجّع (dst, lead, tail)."""
+    """يقصّ صمت edge-tts الزايد ويضغط الوقفات الداخلية لـMAX_INTERNAL_GAP بالظبط.
+
+    القص بالـatrim + concat (مش silenceremove) عشان الناتج محسوب مش تقريبى.
+    يرجّع (dst, lead, internal) — internal = [(a, b, cut)] لزحزحة توقيتات الكلمات.
+    """
     total = dur(src)
     sil = _silences(src)
-    lead = tail = 0.0
-    if sil and sil[0][0] <= 0.02:
-        lead = sil[0][1]
-    if sil and sil[-1][1] >= total - 0.02:
-        tail = total - sil[-1][0]
-    end = max(lead + 0.05, total - tail)
-    af = (f"atrim=start={lead:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
-          f"aresample=44100,adelay={int(HEAD_PAD * 1000)},apad=pad_dur={TAIL_PAD}")
-    subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-i", src, "-af", af,
-                           "-ac", "1", "-ar", "44100", dst])
-    return dst, lead, tail
+    lead = sil[0][1] if sil and sil[0][0] <= 0.02 else 0.0
+    tail = total - sil[-1][0] if sil and sil[-1][1] >= total - 0.02 else 0.0
+    internal = [(a, b, (b - a) - MAX_INTERNAL_GAP) for a, b in sil
+                if a > 0.02 and b < total - 0.02 and (b - a) > MAX_INTERNAL_GAP]
+    segs, t = [], lead
+    for a, b, _c in internal:
+        segs.append((t, a + MAX_INTERNAL_GAP))
+        t = b
+    segs.append((t, max(t + 0.05, total - tail)))
+    n = len(segs)
+    fc = ["[0:a]asplit=%d%s" % (n, "".join("[s%d]" % k for k in range(n)))]
+    for k, (a, b) in enumerate(segs):
+        fc.append("[s%d]atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS[a%d]" % (k, a, b, k))
+    fc.append("".join("[a%d]" % k for k in range(n)) + "concat=n=%d:v=0:a=1[cat]" % n)
+    fc.append("[cat]aresample=44100,adelay=%d,apad=pad_dur=%.2f[out]" % (int(HEAD_PAD * 1000), TAIL_PAD))
+    subprocess.check_call(["ffmpeg", "-y", "-v", "error", "-i", src, "-filter_complex", ";".join(fc),
+                           "-map", "[out]", "-ac", "1", "-ar", "44100", dst])
+    return dst, lead, internal
+
+
+def shift_words(words, lead, internal):
+    """يحوّل توقيتات الكلمات من زمن الصوت الخام لزمن الصوت المعالَج."""
+    out = []
+    for w, s0, e0 in words:
+        def nt(t):
+            v = t - lead
+            for a, b, cut in internal:
+                if t >= b:
+                    v -= cut
+                elif a < t < b:
+                    v -= max(0.0, t - a - MAX_INTERNAL_GAP)
+            return max(0.0, v + HEAD_PAD)
+        out.append((w, nt(s0), nt(e0)))
+    return out
 
 
 def assert_no_dead_air(path, limit=None):
@@ -622,9 +650,8 @@ def build(data, tmp):
             parts.append(os.path.join(tmp, f'scene{i}.mp4')); continue
         raw = os.path.join(tmp, f"a{i}.mp3")
         words = asyncio.run(_tts(sc["narration"], raw))
-        ap, lead, _ = normalize_audio(raw, os.path.join(tmp, f"a{i}.wav"))
-        words = [(w, max(0.0, s0 - lead + HEAD_PAD), max(0.0, e0 - lead + HEAD_PAD))
-                 for (w, s0, e0) in words]
+        ap, lead, internal = normalize_audio(raw, os.path.join(tmp, f"a{i}.wav"))
+        words = shift_words(words, lead, internal)
         d = dur(ap)
         parts.append(render_scene(i, sc, words, ap, d, tmp))
     # Every scene's narration is checked once more here: a resumed scene may already carry its audio,
