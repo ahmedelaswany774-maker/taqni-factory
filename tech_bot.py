@@ -1249,10 +1249,35 @@ def main():
               f"gates: audio OK, bottom-3% OK, pixels OK | no upload")
         return
     today = datetime.datetime.now(CAIRO).date().isoformat()
-    if any(h.get("date") == today and h.get("id") for h in load_hist()):
+    hist = load_hist()
+    if any(h.get("date") == today and h.get("id") for h in hist):
         sys.exit("فيديو النهاردة اترفع بالفعل — قاعدة فيديو واحد في اليوم")
-    vid = upload(path, data)
-    h = load_hist(); h.append({"date": today, "title": data["title"], "pillar": data.get("_pillar"), "id": vid}); save_hist(h)
+    # سطر السجل بيتكتب **قبل** الرفع: الرفع resumable، فانهيار بين الرفع والتسجيل
+    # بيسيب فيديو على يوتيوب من غير أثر. started → done، وأى انهيار = orphan.
+    # السطر لازم يوصف الملف نفسه: اسم · حجم · مدة · نتيجة البوابات.
+    entry = {
+        "date": today,
+        "title": data.get("title"),
+        "pillar": data.get("_pillar"),
+        "id": None,
+        "status": "started",
+        "file": os.path.basename(path),
+        "bytes": os.path.getsize(path),
+        "duration_s": round(dur(path), 1),
+        "gates": {"audio": "OK", "bottom3": "OK", "pixels": "OK"},
+        "started_at": datetime.datetime.now(CAIRO).isoformat(timespec="seconds"),
+    }
+    hist.append(entry)
+    save_hist(hist)
+    try:
+        vid = upload(path, data)
+    except BaseException:
+        entry["status"] = "orphan"
+        save_hist(hist)
+        raise
+    entry.update({"id": vid, "status": "done",
+                  "finished_at": datetime.datetime.now(CAIRO).isoformat(timespec="seconds")})
+    save_hist(hist)
 
 
 if __name__ == "__main__":
