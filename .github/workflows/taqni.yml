@@ -115,7 +115,7 @@ jobs:
           DRY_RUN: ${{ github.event.inputs.dry_run || (vars.UPLOAD_ENABLED == 'true' && '0' || '1') }}
         run: python tech_bot.py
       - name: Save history
-        if: success()
+        if: always()   # الليدجر لازم يتكتب حتى لو الرفع انهار — سطر started/orphan أهم من run نضيف
         run: |
           git config user.name "taqni-bot"
           git config user.email "taqni-bot@users.noreply.github.com"
