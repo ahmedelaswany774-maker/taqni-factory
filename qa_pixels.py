@@ -48,7 +48,7 @@ INK_FILL_TOL = 30
 INK_WHITE_TOL = 10
 STROKE_DARK = 45   # max channel value of the black stroke
 STROKE_R = 6       # px the stroke can sit away from a glyph core
-INK_MIN_PX = 200   # under this it is background noise, not a text block
+INK_MIN_PX = 1500  # measured: photo noise <=272 px, smallest real caption 10702 px (2026-12-11)
 
 
 def frames(path, n):
@@ -229,6 +229,10 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     res = [check(f, a.frames) for f in a.files]
+    # سبب الفشل لازم يوصل على stderr برقم — ده اللى بيقراه الـ CI
+    for r in res:
+        for x in r.get("reasons", []):
+            print("qa_pixels: FAIL %s: %s" % (r["file"], x), file=sys.stderr)
     if a.json:
         print(json.dumps(res, indent=1, ensure_ascii=False))
     else:
@@ -244,3 +248,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
