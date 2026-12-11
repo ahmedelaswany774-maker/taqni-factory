@@ -221,6 +221,15 @@ TTS_JITTER = 0.25                       # +/-25% on each wait so parallel runs d
 PIPER_BIN = os.getenv("PIPER_BIN", "piper")
 PIPER_MODEL = os.getenv("PIPER_MODEL", os.path.join(HERE, "tmp", "piper", "ar_JO-kareem-medium.onnx"))
 TTS_CACHE = os.path.join(HERE, "tmp", "tts_cache")
+# Which narration engine this run must use. chatterbox is the licensed voice; edge and piper
+# stay for old episodes and for renders that only need cached audio.
+ENGINE = os.getenv("TTS_ENGINE", "edge").strip().lower()
+# Egyptian Arabic chatterbox voice, pinned so a run never changes under our feet.
+CHATTERBOX_MODEL = os.getenv("CHATTERBOX_MODEL", "NAMAA-Space/NAMAA-Egyptian-TTS").strip()
+CHATTERBOX_REVISION = os.getenv("CHATTERBOX_REVISION", "bee585b6bc3a3180e257f57d5fd84fa14c31db83").strip()
+CHATTERBOX_DEVICE = os.getenv("CHATTERBOX_DEVICE", "cpu").strip()
+# The reference clip is the voice itself. A wrong or missing clip publishes a different voice.
+CHATTERBOX_REF = os.getenv("TTS_REF", os.path.join(HERE, "voices", "ref12.flac")).strip()
 UPLOAD_TIMEOUT = 300          # seconds per YouTube request
 PACKAGE = os.getenv("PACKAGE", "").strip()   # ملف باكدج معتمد: عنوانه ووصفه وتاجزه بيتستخدموا بالحرف
 PUBLISH_AT = os.getenv("PUBLISH_AT", "").strip()   # RFC3339: schedule the release instead of publishing now
@@ -230,7 +239,7 @@ MIN_PEAK_DBFS = -50.0
 
 def tts_cache_key(text):
     """Cache identity of one line: same text, voice and rate reuse the same audio."""
-    return hashlib.sha256(f"{text}|{VOICE}|{RATE}".encode()).hexdigest()[:32]
+    return hashlib.sha256(f"{text}|{VOICE}|{RATE}|{ENGINE}".encode()).hexdigest()[:32]
 
 
 def probe_audio(path):
@@ -345,6 +354,9 @@ async def _tts(text, path):
     """
     key = tts_cache_key(text)
     cached = os.path.join(TTS_CACHE, key + ".mp3")
+    cached_wav = os.path.join(TTS_CACHE, key + ".wav")
+    if os.path.exists(cached_wav):
+        cached = cached_wav
     cached_words = os.path.join(TTS_CACHE, key + ".words.json")
     if os.path.exists(cached) and os.path.exists(cached_words):
         shutil.copyfile(cached, path)
@@ -354,6 +366,14 @@ async def _tts(text, path):
         print(f"[tts cache hit {key}]")
         with open(cached_words, encoding="utf-8") as f:
             return json.load(f)
+
+    if ENGINE == "chatterbox":
+        # chatterbox is pre-filled once for the whole episode before the scene loop runs.
+        # A miss here means prefill did not cover this line, and falling back to another
+        # engine would silently publish the wrong voice. Stop instead.
+        raise RuntimeError(
+            f"chatterbox cache miss for {key}: prefill_chatterbox() did not cover this line"
+        )
 
     part = path + ".part"
     last = None
@@ -788,9 +808,199 @@ def assert_no_dead_air(path, limit=None):
     print(f"[dead air] أطول صمت {longest:.2f}s — تمام (الحد {limit:.2f}s)")
 
 
+def _spoken(text):
+    """Digits spoken as words. chatterbox reads a bare number as a number, not as narration."""
+    ones = ["صفر", "واحد", "اتنين", "تلاتة", "أربعة", "خمسة", "ستة", "سبعة", "تمانية", "تسعة"]
+    teens = ["عشرة", "حداشر", "اتناشر", "تلتاشر", "أربعتاشر", "خمستاشر", "ستاشر",
+             "سبعتاشر", "تمنتاشر", "تسعتاشر"]
+    tens = ["", "", "عشرين", "تلاتين", "أربعين", "خمسين", "ستين", "سبعين", "تمنين", "تسعين"]
+    hund = ["", "مية", "ميتين", "تلتمية", "أربعمية", "خمسمية", "ستمية", "سبعمية", "تمنممية", "تسعمية"]
+
+    def below100(n):
+        if n < 10:
+            return ones[n]
+        if n < 20:
+            return teens[n - 10]
+        t, o = divmod(n, 10)
+        return tens[t] + (" و" + ones[o] if o else "")
+
+    def under1000(n):
+        parts = []
+        q, n = divmod(n, 100)
+        if q:
+            parts.append(hund[q])
+        if n:
+            parts.append(below100(n))
+        return " و".join(parts) if parts else ones[0]
+
+    def words(n):
+        if n == 0:
+            return ones[0]
+        parts = []
+        # الملايين: من غيرها 3,000,000 كانت بتفشل وبتفضل أرقام على الشاشة
+        if n >= 1000000:
+            q, n = divmod(n, 1000000)
+            parts.append("مليون" if q == 1 else under1000(q) + " مليون")
+        if n >= 1000:
+            q, n = divmod(n, 1000)
+            parts.append("ألف" if q == 1 else under1000(q) + " آلاف")
+        if n:
+            parts.append(under1000(n))
+        return " و".join(parts)
+
+    def _part(part):
+        part = part.replace(",", "")
+        if not part:
+            return ""
+        return words(int(part))
+
+    def swap(m):
+        raw = m.group(0)
+        try:
+            if "." not in raw:
+                return _part(raw)
+            # الكسر العشرى بيتقرا زى ما هو منطوق: «اتنين فاصلة خمسة» مش ٢٥.
+            # أكتر من فاصلة واحدة (1.2.3): الجزء الأول والجزء الأخير بس.
+            bits = raw.split(".")
+            first, last = bits[0], bits[-1]
+            a, b = _part(first), _part(last)
+            if not a:
+                return b or raw
+            if not b:
+                return a
+            return a + " فاصلة " + b
+        except Exception:
+            return raw
+
+    out = re.sub(r"\d[\d,\.]*", swap, text)
+    if re.search(r"\d", out):
+        print(f"[chatterbox] رقم فضل فى السطر: {text[:60]}")
+    return out
+
+
+def _load_chatterbox():
+    """Base chatterbox weights, then the Egyptian NAMAA weights on top.
+
+    ES-042's working code: the base model is loaded by from_pretrained, and NAMAA is
+    loaded with load_state_dict - never by passing the repo id to from_pretrained.
+    """
+    from huggingface_hub import snapshot_download
+    from safetensors.torch import load_file
+    from chatterbox import mtl_tts
+
+    ck = snapshot_download(repo_id=CHATTERBOX_MODEL, revision=CHATTERBOX_REVISION)
+    model = mtl_tts.ChatterboxMultilingualTTS.from_pretrained(device=CHATTERBOX_DEVICE)
+    model.t3.load_state_dict(load_file(ck + "/t3_mtl23ls_v2.safetensors", device=CHATTERBOX_DEVICE))
+    model.t3.to(CHATTERBOX_DEVICE).eval()
+    print(f"[chatterbox] {CHATTERBOX_MODEL}@{CHATTERBOX_REVISION[:8]} on {CHATTERBOX_DEVICE} ref={CHATTERBOX_REF}")
+    return model
+
+
+def _chatterbox_post(raw_path, out_path):
+    """Trim silence at -45 dB, 5 ms fades, ceiling -1.5 dBFS with gain down only.
+
+    No limiter and no loudnorm: the reference voice is already levelled, and a limiter
+    colours it. Gain only ever goes down, so nothing clips.
+    """
+    trimmed = raw_path + ".trim.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", raw_path, "-af",
+         "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB:detection=peak,"
+         "areverse,"
+         "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB:detection=peak,"
+         "areverse",
+         "-ar", "48000", "-ac", "1", trimmed],
+        check=True,
+    )
+    d = dur(trimmed)
+    if d <= MIN_AUDIO_SECONDS:
+        raise RuntimeError(f"chatterbox line came back silent after trim ({d:.2f}s)")
+    _, peak = assert_audio(trimmed, "chatterbox")
+    fade_out = max(d - 0.005, 0.0)
+    af = f"afade=t=in:st=0:d=0.005,afade=t=out:st={fade_out:.3f}:d=0.005"
+    if peak > -1.5:
+        af += f",volume={(-1.5 - peak):.2f}dB"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", trimmed, "-af", af,
+         "-ar", "48000", "-ac", "1", out_path],
+        check=True,
+    )
+    os.remove(trimmed)
+    return out_path
+
+
+def _chatterbox_synth(model, text, out_path):
+    """One line through chatterbox, post-processed, written to out_path as 48k wav.
+
+    model.sr is 24000. Skipping the resample makes every line slow and low, so it is not optional.
+    """
+    import soundfile as sf
+    import torchaudio
+
+    if not os.path.exists(CHATTERBOX_REF):
+        raise RuntimeError(f"chatterbox reference clip missing: {CHATTERBOX_REF}")
+
+    wav = model.generate(
+        _spoken(text),
+        language_id="ar",
+        exaggeration=0.5,
+        cfg_weight=0.5,
+        audio_prompt_path=CHATTERBOX_REF,
+    )
+    a = wav.detach().cpu().float()
+    if a.dim() == 2:
+        a = a.squeeze(0)
+    x = torchaudio.functional.resample(a, model.sr, 48000).numpy()
+    raw = out_path + ".raw.wav"
+    sf.write(raw, x, 48000, subtype="PCM_24")
+    _chatterbox_post(raw, out_path)
+    os.remove(raw)
+    return out_path
+
+
+def prefill_chatterbox(scenes, tmp):
+    """Load chatterbox once and render every scene line into the cache before the scene loop.
+
+    Doing it here keeps render_scene, the manifest and the resume logic untouched: by the
+    time build() reaches _tts, every line is already a cache hit.
+    """
+    os.makedirs(TTS_CACHE, exist_ok=True)
+    model = _load_chatterbox()
+    missing = []
+    for i, sc in enumerate(scenes):
+        text = sc["narration"].strip()
+        key = tts_cache_key(text)
+        wav_path = os.path.join(TTS_CACHE, key + ".wav")
+        words_path = os.path.join(TTS_CACHE, key + ".words.json")
+        if os.path.exists(wav_path) and os.path.exists(words_path):
+            continue
+        try:
+            _chatterbox_synth(model, text, wav_path)
+            d, peak = assert_audio(wav_path, "chatterbox")
+            toks = text.split()
+            total = sum(len(t) for t in toks) or 1
+            words, at = [], 0.0
+            for t in toks:
+                span = d * len(t) / total
+                words.append({"word": t, "start": round(at, 3), "end": round(at + span, 3)})
+                at += span
+            with open(words_path, "w", encoding="utf-8") as f:
+                json.dump(words, f, ensure_ascii=False)
+            with open(os.path.join(TTS_CACHE, key + ".engine"), "w", encoding="utf-8") as f:
+                f.write(f"chatterbox {CHATTERBOX_MODEL}@{CHATTERBOX_REVISION[:8]}")
+            print(f"[chatterbox {i}] {d:.2f}s peak={peak}dB")
+        except Exception as e:
+            missing.append((i, str(e)[:200]))
+    del model
+    if missing:
+        raise RuntimeError(f"chatterbox prefill failed for {len(missing)} line(s): {missing[:3]}")
+
+
 def build(data, tmp):
     os.makedirs(tmp, exist_ok=True)
     scenes = data["scenes"][:int(os.getenv("MAXSCENES", "99"))]
+    if ENGINE == "chatterbox":
+        prefill_chatterbox(scenes, tmp)
     parts = []
     for i, sc in enumerate(scenes):
         if os.getenv('RESUME') and os.path.exists(os.path.join(tmp, f'scene{i}.mp4')):
