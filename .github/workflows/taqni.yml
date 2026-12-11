@@ -60,6 +60,31 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-chatterbox-v1
           restore-keys: hf-chatterbox-
+      - name: Cache the licensed reference clip
+        if: ${{ vars.TTS_ENGINE == 'chatterbox' }}
+        uses: actions/cache@v4
+        with:
+          path: voices
+          key: ref12-392f9eedf5437318188d471e7af7c8cb
+
+      - name: Fetch ref12.flac and verify its md5
+        if: ${{ vars.TTS_ENGINE == 'chatterbox' }}
+        run: |
+          set -euo pipefail
+          mkdir -p voices
+          if [ ! -s voices/ref12.flac ]; then
+            pip install --quiet gdown
+            gdown "1eUOV-RcfCSkgX6ly-5M8YXVgoUSJIiBX" -O voices/ref12.flac || \
+              curl -fsSL "https://drive.google.com/uc?export=download&id=1eUOV-RcfCSkgX6ly-5M8YXVgoUSJIiBX" -o voices/ref12.flac
+          fi
+          got="$(md5sum voices/ref12.flac | cut -d' ' -f1)"
+          want="392f9eedf5437318188d471e7af7c8cb"
+          if [ "$got" != "$want" ]; then
+            echo "::error::ref12.flac md5 mismatch: got $got want $want - refusing to run with the wrong voice"
+            exit 1
+          fi
+          echo "ref12.flac ok: $(stat -c%s voices/ref12.flac) bytes, md5 $got"
+
       - name: Install Piper voice fallback (optional)
         continue-on-error: true
         run: |
