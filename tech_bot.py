@@ -1270,6 +1270,11 @@ def main():
         "duration_s": round(dur(path), 1),
         "gates": {"audio": "OK", "bottom3": "OK", "pixels": "OK"},
         "started_at": datetime.datetime.now(CAIRO).isoformat(timespec="seconds"),
+        "uploaded_by": os.getenv("GITHUB_ACTOR") or os.getenv("USER") or "unknown",
+        "run_id": os.getenv("GITHUB_RUN_ID"),
+        "run_url": ("https://github.com/%s/actions/runs/%s"
+                    % (os.getenv("GITHUB_REPOSITORY"), os.getenv("GITHUB_RUN_ID"))
+                    if os.getenv("GITHUB_RUN_ID") else None),
     }
     hist.append(entry)
     save_hist(hist)
