@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """qa_pixels.py — pixel gate for تقني masters, portrait (1080x1920) and landscape (1920x1080).
 
+The frame is FULL-BLEED by design: the background (procedural gradient or a
+stock clip, scaled to W x H) is meant to reach all four edges. Detail in the
+margin is therefore not a defect, and this gate no longer measures it.
+
 Two checks, both measured on sampled frames, never trusted from the template:
 
-  1. EDGE BLEED  — no sharp content inside the frame margin.
-     The old defect: caption text clipped at row 0 and at both sides.
-     A blurred background has almost no gradient at the border, so any
-     gradient there is overlay content that ran off the frame.
-  2. STRIP BAND  — the AI-disclosure strip must sit inside the safe band,
-     not under the player controls and not up in the content area.
+  1. TEXT SAFE AREA — every burned-in text pixel must sit inside the safe area
+     (margin_x on both sides, margin_y top and bottom). That is the real defect
+     the gate exists for: caption text clipped at row 0 and at both sides.
+     Background edges are ignored, so a full-bleed photo can never fail here.
+  2. STRIP BAND — the AI-disclosure strip must be present and sit inside the
+     safe band, not under the player controls and not up in the content area.
+     The strip is a designed full-width bar, so it is exempt from the text box.
 
 Usage:
     python3 qa_pixels.py file.mp4
@@ -36,8 +41,14 @@ LANDSCAPE = {
     "margin_x": 58, "margin_y": 60,
 }
 
-GRAD = 40          # luma step that counts as a hard edge
-BLEED_MAX = 0.004  # share of the margin band allowed to carry hard edges
+# burned-in text colours, from caption_template: FILL for the caption, WHITE for
+# the on-screen keyword card. Both are drawn over a black stroke.
+INK_FILL = (250, 212, 7)
+INK_FILL_TOL = 30
+INK_WHITE_TOL = 10
+STROKE_DARK = 45   # max channel value of the black stroke
+STROKE_R = 6       # px the stroke can sit away from a glyph core
+INK_MIN_PX = 200   # under this it is background noise, not a text block
 
 
 def frames(path, n):
@@ -64,13 +75,41 @@ def luma(im):
     return 0.299 * a[:, :, 0] + 0.587 * a[:, :, 1] + 0.114 * a[:, :, 2]
 
 
-def edge_mask(y):
-    gx = np.abs(np.diff(y, axis=1))
-    gy = np.abs(np.diff(y, axis=0))
-    m = np.zeros_like(y)
-    m[:, :-1] = np.maximum(m[:, :-1], gx)
-    m[:-1, :] = np.maximum(m[:-1, :], gy)
-    return m > GRAD
+def dilate(m, r):
+    """Square dilation by r px, separably, on a boolean mask."""
+    out = m.copy()
+    for k in range(1, r + 1):
+        out[k:, :] |= m[:-k, :]
+        out[:-k, :] |= m[k:, :]
+        out[:, k:] |= m[:, :-k]
+        out[:, :-k] |= m[:, k:]
+    return out
+
+
+def ink_mask(im, band):
+    """Pixels that belong to burned-in text.
+
+    Yellow is the caption fill. White counts only when a black stroke sits
+    within STROKE_R px, because white text is always stroked while a bright
+    background highlight is not. The disclosure band is excluded: its white
+    text is part of the designed bar and is checked separately.
+    """
+    a = np.asarray(im, dtype=np.int16)
+    yellow = np.abs(a - np.array(INK_FILL, dtype=np.int16)).max(axis=2) <= INK_FILL_TOL
+    white = np.abs(a - 255).max(axis=2) <= INK_WHITE_TOL
+    if white.any():
+        white &= dilate(a.max(axis=2) <= STROKE_DARK, STROKE_R)
+    m = yellow | white
+    lo, hi = band
+    m[max(0, lo - 4):hi + 5, :] = False
+    return m
+
+
+def ink_box(m):
+    ys, xs = np.where(m)
+    if len(ys) < INK_MIN_PX:
+        return None
+    return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
 
 
 def strip_band(im):
@@ -118,56 +157,67 @@ def check(path, n=20):
         g[key] = int(round(g[key] * ky))
     g["margin_x"] = int(round(g["margin_x"] * kx))
 
-    top, bot = g["text_top_min"], g["text_bottom_max"]
-    left, right = g["margin_x"], W - g["margin_x"]
+    mx, my = g["margin_x"], g["margin_y"]
+    band = (g["strip_lo"], g["strip_hi"])
 
-    bleed_top = bleed_bottom = bleed_left = bleed_right = 0.0
-    worst_frame = None
+    # how far ink reaches into each safe margin, worst frame wins
+    over = {"left": 0, "right": 0, "top": 0, "bottom": 0}
+    worst = {}
+    clipped = None
+    boxes = []
     strips = []
     for t, im in fr:
         if im.size != (W, H):
             im = im.resize((W, H))
-        e = edge_mask(luma(im))
-        top_band = e[:top, :].mean() if top > 0 else 0
-        bot_band = e[bot:, :].mean() if bot < H else 0
-        left_band = e[:, :left].mean() if left > 0 else 0
-        right_band = e[:, right:].mean() if right < W else 0
-        m = max(top_band, bot_band, left_band, right_band)
-        if m > max(bleed_top, bleed_bottom, bleed_left, bleed_right):
-            worst_frame = (t, top_band, bot_band, left_band, right_band)
-        bleed_top = max(bleed_top, top_band)
-        bleed_bottom = max(bleed_bottom, bot_band)
-        bleed_left = max(bleed_left, left_band)
-        bleed_right = max(bleed_right, right_band)
+        box = ink_box(ink_mask(im, band))
+        if box:
+            boxes.append(box)
+            x0, y0, x1, y1 = box
+            d = {"left": mx - x0, "right": x1 - (W - 1 - mx),
+                 "top": my - y0, "bottom": y1 - (H - 1 - my)}
+            for k, v in d.items():
+                if v > over[k]:
+                    over[k], worst[k] = v, (t, box)
+            if clipped is None and (x0 <= 0 or y0 <= 0 or x1 >= W - 1 or y1 >= H - 1):
+                clipped = (t, box)
         s = strip_band(im)
         if s:
             strips.append(s)
 
     reasons = []
-    for name, v in (("top", bleed_top), ("bottom", bleed_bottom),
-                    ("left", bleed_left), ("right", bleed_right)):
-        if v > BLEED_MAX:
-            reasons.append(f"content bleeds into the {name} margin ({v*100:.2f}% hard edges)")
+    for name in ("top", "bottom", "left", "right"):
+        if over[name] > 0:
+            t, box = worst[name]
+            reasons.append(f"text ink {over[name]}px inside the {name} safe margin "
+                           f"(box x{box[0]}-{box[2]} y{box[1]}-{box[3]} at {t}s, "
+                           f"safe area {mx}px sides / {my}px top-bottom)")
+    if clipped:
+        t, box = clipped
+        reasons.append(f"text ink clipped at the frame edge (box x{box[0]}-{box[2]} "
+                       f"y{box[1]}-{box[3]} at {t}s)")
 
     strip = None
     if strips:
         lo = int(np.median([s[0] for s in strips]))
         hi = int(np.median([s[1] for s in strips]))
         strip = (lo, hi)
-        if hi < g["strip_lo"] or lo > g["strip_hi"]:
-            reasons.append(f"disclosure strip {lo}-{hi} outside {g['strip_lo']}-{g['strip_hi']}")
+        if hi < band[0] or lo > band[1]:
+            reasons.append(f"disclosure strip {lo}-{hi} outside {band[0]}-{band[1]}")
     else:
         reasons.append("no disclosure strip found")
+
+    text_box = None
+    if boxes:
+        text_box = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
     return {
         "file": path, "verdict": "PASS" if not reasons else "FAIL",
         "size": f"{W}x{H}", "layout": "portrait" if H > W else "landscape",
         "frames": len(fr),
-        "bleed": {k: round(v * 100, 3) for k, v in
-                  (("top", bleed_top), ("bottom", bleed_bottom),
-                   ("left", bleed_left), ("right", bleed_right))},
-        "worst_frame": worst_frame,
-        "strip": strip, "strip_gate": (g["strip_lo"], g["strip_hi"]),
+        "text": {"box": text_box, "into_margin_px": over,
+                 "safe": {"margin_x": mx, "margin_y": my}},
+        "strip": strip, "strip_gate": band,
         "reasons": reasons,
     }
 
@@ -184,7 +234,9 @@ def main():
     else:
         for r in res:
             print(f"\n{r['verdict']}  {r['file']}  {r.get('size')} {r.get('layout')}")
-            print(f"      bleed% {r.get('bleed')}  strip {r.get('strip')}  gate {r.get('strip_gate')}")
+            t = r.get("text") or {}
+            print(f"      text box {t.get('box')} into margin {t.get('into_margin_px')}px "
+                  f"safe {t.get('safe')}  strip {r.get('strip')} gate {r.get('strip_gate')}")
             for x in r.get("reasons", []):
                 print(f"      ! {x}")
     sys.exit(0 if all(r["verdict"] == "PASS" for r in res) else 1)
