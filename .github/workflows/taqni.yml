@@ -3,6 +3,8 @@ name: Taqni Publisher
 on:
   # schedule disabled 2026-12-10 by ES-029 (تامر) — the pipeline still renders with
   # edge-tts / ar-EG-ShakirNeural, not Ahmed's voice. Re-enable when Chatterbox is wired in.
+  # Chatterbox steps below are gated on vars.TTS_ENGINE == 'chatterbox' so they cost nothing
+  # until the code side (tech_bot.py) is on the repo and the switch is flipped.
   # schedule:
   #   - cron: "15 16 * * *"   # 18:15 Cairo
   #   - cron: "45 8 * * *"    # 10:45 Cairo
@@ -46,6 +48,18 @@ jobs:
           path: tmp/tts_cache
           key: tts-${{ github.run_id }}
           restore-keys: tts-
+      - name: Install Chatterbox voice (licensed)
+        if: ${{ vars.TTS_ENGINE == 'chatterbox' }}
+        run: |
+          pip install torch==2.6.0+cpu torchaudio==2.6.0+cpu --index-url https://download.pytorch.org/whl/cpu
+          pip install chatterbox-tts==0.1.7
+      - name: Cache Chatterbox models
+        if: ${{ vars.TTS_ENGINE == 'chatterbox' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-chatterbox-v1
+          restore-keys: hf-chatterbox-
       - name: Install Piper voice fallback (optional)
         continue-on-error: true
         run: |
@@ -63,6 +77,10 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
           TTS_VOICE: ${{ vars.TTS_VOICE || 'ar-EG-ShakirNeural' }}
+          TTS_ENGINE: ${{ vars.TTS_ENGINE || 'edge' }}
+          CHATTERBOX_MODEL: ${{ vars.CHATTERBOX_MODEL || '' }}
+          CHATTERBOX_EXAGGERATION: ${{ vars.CHATTERBOX_EXAGGERATION || '0.5' }}
+          CHATTERBOX_CFG_WEIGHT: ${{ vars.CHATTERBOX_CFG_WEIGHT || '0.5' }}
           PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS || 'private' }}
           TOPIC: ${{ github.event.inputs.topic || '' }}
           PACKAGE: ${{ github.event.inputs.package || '' }}
