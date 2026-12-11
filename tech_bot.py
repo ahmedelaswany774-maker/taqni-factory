@@ -82,9 +82,25 @@ def no_tashkeel(s):
     return TASHKEEL.sub('', s)
 
 
-CAPTION_MAX_WORDS = 6          # سقف صلب للكابشن الواحد
+CAPTION_MAX_WORDS = 7          # سقف صلب للكابشن الواحد
 CAPTION_PAUSE = 0.25           # وقفة فى الصوت = حد جملة طبيعى
 CAPTION_CONNECTORS = ("و", "أو", "ثم", "لكن", "بس", "لأن", "عشان", "علشان")
+# أدوات مينفعش الكابشن يخلص عليها — «متحطش حد على الشاشة بكلمة ناقصة»
+CAPTION_DANGLING = ("في", "من", "على", "إن", "أن", "و", "أو", "ال", "بي", "عن",
+                    "إلى", "مع", "ثم", "لكن", "بس", "لأن", "عشان", "ما", "لا")
+
+
+def _no_dangling(chunks):
+    """ينزّل أداة معلّقة على المقطع اللى بعدها، ولو مفيش بعدها يدمج المقطع باللى قبله."""
+    i = 0
+    while i < len(chunks) - 1:
+        cur = chunks[i]
+        if len(cur) > 1 and no_tashkeel(cur[-1][0]).strip("،.!؟؛:") in CAPTION_DANGLING:
+            chunks[i + 1].insert(0, cur.pop())
+        i += 1
+    if len(chunks) > 1 and no_tashkeel(chunks[-1][-1][0]).strip("،.!؟؛:") in CAPTION_DANGLING:
+        chunks[-2].extend(chunks.pop())
+    return chunks
 
 
 def caption_chunks(words):
@@ -114,7 +130,7 @@ def caption_chunks(words):
                 out.append(cur); cur = []
     if cur:
         out.append(cur)
-    return out
+    return _no_dangling(out)
 
 
 def load_hist():
