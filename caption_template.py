@@ -87,7 +87,7 @@ def fit(text, top=TOP_MIN, bottom_max=BOTTOM_MAX, side_margin=SIDE_MARGIN,
             continue
         rel_top, rel_bot, l, r = _block_ink(lines, font, spacing, stroke)
         y = top - rel_top
-        if y + rel_bot <= bottom_max and l >= side_margin - stroke and r <= W - side_margin + stroke:
+        if y + rel_bot <= bottom_max and l >= side_margin and r <= W - side_margin:
             return size, font, spacing, lines, y
     raise CaptionError('does not fit: %d chars, top=%d bottom_max=%d side=%d size %d..%d'
                        % (len(text), top, bottom_max, side_margin, size_min, size_max))
