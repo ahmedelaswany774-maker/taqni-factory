@@ -1124,23 +1124,22 @@ def upload(path, data):
 
 # ---------------------------------------------------------------- pixel gate (ES-029)
 def assert_pixels(path):
-    """بوابة البكسل الحاكمة — أى FAIL من qa_pixels يمنع الرفع، بما فيه نزيف الحواف.
+    """بوابة البكسل الحاكمة — أى FAIL من qa_pixels يمنع الرفع.
 
-    الشريط برّه مكانه = رفض، ونص/رسم بيتقص عند أى حافة = رفض برضه. البوابة كانت
-    بتطبع النزيف وتكمّل، وده اللي عدّى PkL63h6wOTQ بحواف مقطوعة.
+    الخلفية full-bleed بالتصميم، فحوافها مش عيب. المرفوض: نص بيخرج عن الـsafe
+    area أو بيتقص عند حافة، أو شريط الإفصاح ناقص/برّه مكانه.
     """
     import qa_pixels
     r = qa_pixels.check(path)
-    b = r.get("bleed") or {}
-    print(f"[qa_pixels] verify | bleed top {b.get('top')}% · bottom {b.get('bottom')}% · "
-          f"left {b.get('left')}% · right {b.get('right')}% | strip {r.get('strip')} "
-          f"(المسموح {r.get('strip_gate')})")
+    t = r.get("text") or {}
+    print(f"[qa_pixels] verify | text box {t.get('box')} · into margin {t.get('into_margin_px')}px "
+          f"· safe {t.get('safe')} | strip {r.get('strip')} (المسموح {r.get('strip_gate')})")
     if r.get("verdict") != "PASS":
         reasons = r.get("reasons") or ["فشل من غير سبب مفسّر"]
         for reason in reasons:
             print(f"[qa_pixels] سبب: {reason}")
         raise SystemExit("REFUSED: الماستر ما عدّاش بوابة البكسل (%s) — مفيش رفع" % "; ".join(reasons))
-    print("[qa_pixels] PASS — الشريط فى مكانه ومفيش نزيف فى الهامش")
+    print("[qa_pixels] PASS — الشريط فى مكانه والنص كله جوّه الـsafe area")
 
 def main():
     global PUBLISH_AT
