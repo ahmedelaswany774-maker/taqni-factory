@@ -74,6 +74,48 @@ def ar(s):
     s = re.sub(r'[\u064B-\u0652\u0670]', '', s)
     return get_display(arabic_reshaper.reshape(s))
 
+TASHKEEL = re.compile(r'[\u064B-\u0652\u0670\u0653-\u0655\u0640]')
+
+
+def no_tashkeel(s):
+    """الكابشن بس: الحركات تتشال من الفريم. نص الـTTS بيفضل مشكّل زى ما هو لأنه بيحسّن النطق."""
+    return TASHKEEL.sub('', s)
+
+
+CAPTION_MAX_WORDS = 6          # سقف صلب للكابشن الواحد
+CAPTION_PAUSE = 0.25           # وقفة فى الصوت = حد جملة طبيعى
+CAPTION_CONNECTORS = ("و", "أو", "ثم", "لكن", "بس", "لأن", "عشان", "علشان")
+
+
+def caption_chunks(words):
+    """تقطيع الكابشن على حدود الجملة، مش على عدد كلمات ثابت.
+
+    الترتيب: علامة ترقيم، ثم وقفة فى الصوت (>= CAPTION_PAUSE وبعد ٤ كلمات على
+    الأقل)، ثم حرف عطف/فاصلة لو الجملة عدّت CAPTION_MAX_WORDS، وأخيرًا السقف
+    الصلب. الهدف إن الكابشن مايطلعش نصف جملة من غير فعل.
+    """
+    out, cur = [], []
+    for idx, w in enumerate(words):
+        cur.append(w)
+        ends = w[0].endswith(("،", ".", "؟", "!", ":", "؛"))
+        nxt = words[idx + 1] if idx + 1 < len(words) else None
+        pause = nxt is not None and (nxt[1] - w[2]) >= CAPTION_PAUSE
+        if ends or (pause and len(cur) >= 4):
+            out.append(cur); cur = []
+        elif len(cur) >= CAPTION_MAX_WORDS:
+            cut = None
+            for j in range(len(cur) - 1, 1, -1):
+                if cur[j][0].startswith(CAPTION_CONNECTORS):
+                    cut = j
+                    break
+            if cut:
+                out.append(cur[:cut]); cur = cur[cut:]
+            else:
+                out.append(cur); cur = []
+    if cur:
+        out.append(cur)
+    return out
+
 
 def load_hist():
     try:
@@ -553,6 +595,10 @@ def text_png(text, path, top=CT.TOP_MIN, size_max=120, size_min=64, fill=CT.WHIT
     """يرسم النص بقواعد caption_template: لف + تصغير لحد ما يدخل، وإلا CaptionError (مفيش ملف يتطلع).
 
     top = مكان أول بكسل نص (مش مركز البلوك). fill = لون النص المرسوم، و`check` بيقيس نفس اللون.
+
+    تحذير: ممنوع تمرير النص على ar() هنا. الـPIL عندنا مبنيب مع libraqm فبيشكّل
+    الحروف ويعكس الاتجاه تلقائى. ar() (reshape + bidi) بتكسر النص فعلًا: قياس
+    الارتباط مع فريم حقيقى من run #19 = ٠٫٨٦٢ من غيرها، و٠٫٠١١− معاها.
     """
     ensure_template_font()
     size, font, spacing, lines, y = CT.fit(text, top=top, bottom_max=bottom_max,
@@ -692,18 +738,12 @@ def render_scene(i, sc, words, audio_path, d, tmp):
         p = os.path.join(tmp, f"os{i}.png")
         text_png(sc["on_screen"], p, top=330, size_max=120, size_min=64, fill=CT.WHITE)
         overlays.append((p, 0.0, d))
-    chunks, cur = [], []
-    for w in words:
-        cur.append(w)
-        if len(cur) >= 3 or w[0].endswith(("،", ".", "؟", "!")):
-            chunks.append(cur); cur = []
-    if cur:
-        chunks.append(cur)
+    chunks = caption_chunks(words)
     for k, ch in enumerate(chunks):
         start = ch[0][1]
         end = chunks[k + 1][0][1] if k + 1 < len(chunks) else d
         p = os.path.join(tmp, f"cap{i}_{k}.png")
-        text_png(" ".join(w[0] for w in ch), p, top=CAPTION_TOP, bottom_max=CT.BAR_TOP - 14,
+        text_png(" ".join(no_tashkeel(w[0]) for w in ch), p, top=CAPTION_TOP, bottom_max=CT.BAR_TOP - 14,
                  size_max=104, size_min=54, fill=CT.FILL)
         overlays.append((p, start, end))
     dp = os.path.join(tmp, f"disc{i}.png")
@@ -1124,22 +1164,23 @@ def upload(path, data):
 
 # ---------------------------------------------------------------- pixel gate (ES-029)
 def assert_pixels(path):
-    """بوابة البكسل الحاكمة — أى FAIL من qa_pixels يمنع الرفع.
+    """بوابة البكسل الحاكمة — أى FAIL من qa_pixels يمنع الرفع، بما فيه نزيف الحواف.
 
-    الخلفية full-bleed بالتصميم، فحوافها مش عيب. المرفوض: نص بيخرج عن الـsafe
-    area أو بيتقص عند حافة، أو شريط الإفصاح ناقص/برّه مكانه.
+    الشريط برّه مكانه = رفض، ونص/رسم بيتقص عند أى حافة = رفض برضه. البوابة كانت
+    بتطبع النزيف وتكمّل، وده اللي عدّى PkL63h6wOTQ بحواف مقطوعة.
     """
     import qa_pixels
     r = qa_pixels.check(path)
-    t = r.get("text") or {}
-    print(f"[qa_pixels] verify | text box {t.get('box')} · into margin {t.get('into_margin_px')}px "
-          f"· safe {t.get('safe')} | strip {r.get('strip')} (المسموح {r.get('strip_gate')})")
+    b = r.get("bleed") or {}
+    print(f"[qa_pixels] verify | bleed top {b.get('top')}% · bottom {b.get('bottom')}% · "
+          f"left {b.get('left')}% · right {b.get('right')}% | strip {r.get('strip')} "
+          f"(المسموح {r.get('strip_gate')})")
     if r.get("verdict") != "PASS":
         reasons = r.get("reasons") or ["فشل من غير سبب مفسّر"]
         for reason in reasons:
             print(f"[qa_pixels] سبب: {reason}")
         raise SystemExit("REFUSED: الماستر ما عدّاش بوابة البكسل (%s) — مفيش رفع" % "; ".join(reasons))
-    print("[qa_pixels] PASS — الشريط فى مكانه والنص كله جوّه الـsafe area")
+    print("[qa_pixels] PASS — الشريط فى مكانه ومفيش نزيف فى الهامش")
 
 def main():
     global PUBLISH_AT
