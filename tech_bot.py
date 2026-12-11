@@ -741,7 +741,11 @@ def render_scene(i, sc, words, audio_path, d, tmp):
     if footage_bg(sc.get("keyword", ""), d, clip, tmp, i):
         vf_in = ["-i", clip]
         # قص ٣٪ من تحت عند التركيب — علامة pollinations.ai بتتحرق جوه مقطع الستوك نفسه
-        bgf = "[0:v]crop=iw:ih*0.97:0:0,scale=%d:%d,setsar=1[bg]" % (W, H)
+        # قص ٩:١٦ من النص وبعدها سكيل — التمديد المباشر بيشوّه أى مصدر مش طولى
+        bgf = ("[0:v]crop=iw:ih*0.97:0:0,"
+               "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':"
+               "x='(iw-min(iw,ih*9/16))/2':y='(ih-min(ih,iw*16/9))/2',"
+               "scale=%d:%d,setsar=1[bg]" % (W, H))
     else:
         bg_image(i, base + ".png")
         vf_in = ["-loop", "1", "-i", base + ".png"]
