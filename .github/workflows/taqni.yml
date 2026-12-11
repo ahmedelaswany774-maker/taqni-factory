@@ -107,6 +107,7 @@ jobs:
           CHATTERBOX_REVISION: ${{ vars.CHATTERBOX_REVISION || 'bee585b6bc3a3180e257f57d5fd84fa14c31db83' }}
           CHATTERBOX_DEVICE: ${{ vars.CHATTERBOX_DEVICE || 'cpu' }}
           CHATTERBOX_EXAGGERATION: ${{ vars.CHATTERBOX_EXAGGERATION || '0.5' }}
+          MAXSCENES: ${{ vars.MAXSCENES || '99' }}
           CHATTERBOX_CFG_WEIGHT: ${{ vars.CHATTERBOX_CFG_WEIGHT || '0.5' }}
           PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS || 'private' }}
           TOPIC: ${{ github.event.inputs.topic || '' }}
