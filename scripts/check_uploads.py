@@ -22,7 +22,10 @@ CHANNEL = "UCn_cJbdVN5L9KDKT8_MxZ8A"  # تقني
 VAULT = os.path.expanduser("~/.vault")
 TOKEN_ENTRY = "youtube-taqni-refresh-token-ffe23e"
 CLIENT_ENTRY = "oauth-client-malaf71-playground-2-file71-youtube-upload-79af1d"
-HISTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history.json")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+HISTORY = next((p for p in (os.path.join(_HERE, "history.json"),
+                            os.path.join(os.path.dirname(_HERE), "history.json"))
+                if os.path.exists(p)), os.path.join(_HERE, "history.json"))
 
 
 def vault_read(entry, field):
