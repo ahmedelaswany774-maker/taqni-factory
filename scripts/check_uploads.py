@@ -18,7 +18,14 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
-CHANNEL = "UCn_cJbdVN5L9KDKT8_MxZ8A"  # تقني
+CHANNELS = {
+    "qesas": "UCfqsWjDgOICGKo3WJnzn16Q",
+    "gedo": "UCkaHbGTrjmtCrmoyQaz2z5A",
+    "taqni": "UCn_cJbdVN5L9KDKT8_MxZ8A",
+    "f71": "UCjq7jtUdNOGSVWmflzZ-DNg",
+    "ekhtebar": "UCFF3wt0qEKouJmeE84Av9kw",
+}
+CHANNEL = CHANNELS["taqni"]
 VAULT = os.path.expanduser("~/.vault")
 TOKEN_ENTRY = "youtube-taqni-refresh-token-ffe23e"
 CLIENT_ENTRY = "oauth-client-malaf71-playground-2-file71-youtube-upload-79af1d"
@@ -33,7 +40,23 @@ def vault_read(entry, field):
     return open(p).read().strip() if os.path.exists(p) else None
 
 
-def access_token():
+def access_token(a=None):
+    """Credentials for the channel being checked.
+
+    The shared OAuth client is what broke this tool: it carried another project's
+    quota and answered 403, so every number it printed was untrustworthy. Each
+    channel has its own project, so each channel passes its own credentials.
+    Order: explicit files, then YT_TOKEN_JSON, then the vault entry.
+    """
+    if a is not None and getattr(a, "token_file", None):
+        rt = open(a.token_file).read().strip()
+        cid = open(a.client_id_file).read().strip() if a.client_id_file else None
+        csec = open(a.client_secret_file).read().strip() if a.client_secret_file else None
+        body = urllib.parse.urlencode({
+            "client_id": cid, "client_secret": csec,
+            "refresh_token": rt, "grant_type": "refresh_token"}).encode()
+        r = urllib.request.urlopen("https://oauth2.googleapis.com/token", data=body, timeout=30)
+        return json.load(r)["access_token"]
     raw = os.getenv("YT_TOKEN_JSON")
     if raw:
         data = json.loads(raw)
@@ -99,12 +122,18 @@ def main():
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--conflict-hours", type=float, default=2.0)
     ap.add_argument("--no-conflicts", action="store_true")
+    ap.add_argument("--channel", default="taqni", choices=sorted(CHANNELS),
+                    help="which channel's uploads to reconcile (default: taqni)")
+    ap.add_argument("--token-file", help="file holding the channel's refresh token")
+    ap.add_argument("--client-id-file", help="file holding that project's OAuth client id")
+    ap.add_argument("--client-secret-file", help="file holding that project's OAuth client secret")
     args = ap.parse_args()
 
-    tok = access_token()
+    channel_id = CHANNELS[args.channel]
+    tok = access_token(args)
     ch = api("channels", {"part": "contentDetails", "mine": "true"}, tok)["items"][0]
-    if ch["id"] != CHANNEL:
-        sys.exit(f"رفض: التوكن بتاع قناة {ch['id']} مش تقني ({CHANNEL})")
+    if ch["id"] != channel_id:
+        sys.exit(f"رفض: التوكن بتاع قناة {ch['id']} مش {args.channel} ({channel_id})")
     uploads = ch["contentDetails"]["relatedPlaylists"]["uploads"]
     items = api("playlistItems", {"part": "snippet,contentDetails", "playlistId": uploads,
                                   "maxResults": args.limit}, tok)["items"]
@@ -116,7 +145,7 @@ def main():
     known = {h.get("id") for h in hist if h.get("id")}
 
     cutoff = datetime.now(timezone.utc) - timedelta(hours=args.hours)
-    print(f"# تقني — مطابقة الرفع (آخر {args.hours} ساعة) — {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}")
+    print(f"# {args.channel} — مطابقة الرفع (آخر {args.hours} ساعة) — {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}")
     if not known:
         print("# مفيش history.json — كل اللى تحت مش في سجل البايبلاين (البايبلاين ما اشتغلش ولا مرة)")
     unknown = 0
