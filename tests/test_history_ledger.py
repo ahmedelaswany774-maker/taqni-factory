@@ -33,9 +33,6 @@ class T(unittest.TestCase):
         self.assertIn('load_ledgers', src)
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
-
 
 class Ledgers(unittest.TestCase):
     """Rule 76: الفحص بيقرا كل السجلات المعروفة، وبيقول مصدر كل صف."""
@@ -77,3 +74,7 @@ class Ledgers(unittest.TestCase):
         for row in ({'id': 'X'}, {'video_id': 'X'}, {'videoId': 'X'}):
             self.assertEqual(self.cu.row_id(row), 'X')
         self.assertIsNone(self.cu.row_id({'title': 'x'}))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
