@@ -1269,6 +1269,11 @@ def main():
         "bytes": os.path.getsize(path),
         "duration_s": round(dur(path), 1),
         "gates": {"audio": "OK", "bottom3": "OK", "pixels": "OK"},
+        # الـmd5 والمسار بيمنعوا السؤال «الفيديو ده من أى ملف؟» بعدين — نفس درس فهرس md5.
+        "md5": hashlib.md5(open(path, "rb").read()).hexdigest(),
+        "sha256": hashlib.sha256(open(path, "rb").read()).hexdigest(),
+        "project": "taqni",
+        "master": os.path.abspath(path),
         "started_at": datetime.datetime.now(CAIRO).isoformat(timespec="seconds"),
         "uploaded_by": os.getenv("GITHUB_ACTOR") or os.getenv("USER") or "unknown",
         "run_id": os.getenv("GITHUB_RUN_ID"),

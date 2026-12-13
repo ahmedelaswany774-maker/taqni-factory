@@ -30,6 +30,7 @@ VAULT = os.path.expanduser("~/.vault")
 TOKEN_ENTRY = "youtube-taqni-refresh-token-ffe23e"
 CLIENT_ENTRY = "oauth-client-malaf71-playground-2-file71-youtube-upload-79af1d"
 _HERE = os.path.dirname(os.path.abspath(__file__))
+CAIRO = timezone(timedelta(hours=2))
 HISTORY = next((p for p in (os.path.join(_HERE, "history.json"),
                             os.path.join(os.path.dirname(_HERE), "history.json"))
                 if os.path.exists(p)), os.path.join(_HERE, "history.json"))
@@ -148,6 +149,27 @@ def main():
     print(f"# {args.channel} — مطابقة الرفع (آخر {args.hours} ساعة) — {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}")
     if not known:
         print("# مفيش history.json — كل اللى تحت مش في سجل البايبلاين (البايبلاين ما اشتغلش ولا مرة)")
+    # سجل ناقص ≠ فيديو مجهول. لازم نقول من إمتى السجل ناقص **قبل** ما نقول «مش في السجل»،
+    # وإلا التقرير بيفضل يرمى كل رفع جديد فى خانة «مجهول» والسجل هو السبب.
+    ledger_gap_from = None
+    if known:
+        stamps = []
+        for h in hist:
+            for k in ("started_at", "date", "finished_at"):
+                v = h.get(k)
+                if not v:
+                    continue
+                try:
+                    t = datetime.fromisoformat(str(v))
+                    stamps.append(t if t.tzinfo else t.replace(tzinfo=CAIRO))
+                except Exception:
+                    continue
+        if stamps:
+            last = max(stamps)
+            if last < datetime.now(timezone.utc) - timedelta(hours=1):
+                ledger_gap_from = last
+                print(f"# ⚠ السجل نفسه ناقص من {last.astimezone(CAIRO).strftime('%Y-%m-%d %H:%M')} — "
+                      f"أى رفع بعده هيطلع «مش في السجل» تلقائيًا، وده عيب السجل مش الفيديو")
     unknown = 0
     for it in items:
         pub = it["contentDetails"].get("videoPublishedAt") or it["snippet"]["publishedAt"]
@@ -161,7 +183,9 @@ def main():
         size = (v.get("fileDetails") or {}).get("fileSize") or "—"
         dur = (v.get("contentDetails") or {}).get("duration") or "—"
         rec = next((h for h in hist if h.get("id") == vid), None)
-        state = "في السجل" if rec else "مش في السجل"
+        state = "في السجل" if rec else (
+            "مش في السجل (السجل ناقص من %s)" % ledger_gap_from.astimezone(CAIRO).strftime("%Y-%m-%d %H:%M")
+            if ledger_gap_from else "مش في السجل")
         who = ""
         if rec:
             who = rec.get("uploaded_by") or "—"
