@@ -35,6 +35,94 @@ HISTORY = next((p for p in (os.path.join(_HERE, "history.json"),
                             os.path.join(os.path.dirname(_HERE), "history.json"))
                 if os.path.exists(p)), os.path.join(_HERE, "history.json"))
 
+# كل السجلات المعروفة. سجل واحد مش «المصدر» — ده واحد من المصادر (Rule 76).
+# كل صف فى التقرير بيقول هو جه من أى سجل، والفيديو اللى فى أكتر من سجل = تطابق مش تكرار.
+AIMAN_HOME = os.path.expanduser("~/yt-publish")
+KNOWN_LEDGERS = [
+    ("history.json (tech_bot)", HISTORY),
+    ("REGISTRY (أيمن)", os.path.join(AIMAN_HOME, "masters", "REGISTRY.json")),
+    ("REGISTRY (أيمن)", os.path.join(AIMAN_HOME, "masters", "REGISTRY.jsonl")),
+    ("REGISTRY (أيمن)", os.path.join(AIMAN_HOME, "masters", "REGISTRY")),
+    ("manifest (أيمن)", os.path.join(AIMAN_HOME, "masters", "archive", "manifest.jsonl")),
+]
+
+
+def ledger_paths(extra=None):
+    """السجلات المطلوب قراءتها: المعروفة + أى مسار من TAQNI_LEDGERS أو --ledger."""
+    out = []
+    env = os.getenv("TAQNI_LEDGERS", "").strip()
+    for item in ([x for x in env.split(",") if x.strip()] + list(extra or [])):
+        if "=" in item:
+            name, path = item.split("=", 1)
+        else:
+            name, path = os.path.basename(item), item
+        out.append((name.strip(), path.strip()))
+    return KNOWN_LEDGERS + out
+
+
+def read_ledger(path):
+    """يقرا سجل بصيغة JSON أو JSONL. بيرجع (rows, error)."""
+    if not os.path.exists(path):
+        return [], "missing"
+    try:
+        raw = open(path, encoding="utf-8").read().strip()
+    except Exception as exc:
+        return [], str(exc)[:120]
+    if not raw:
+        return [], "empty"
+    try:
+        d = json.loads(raw)
+        if isinstance(d, list):
+            return d, None
+        if isinstance(d, dict):
+            for k in ("rows", "uploads", "videos", "entries", "history"):
+                if isinstance(d.get(k), list):
+                    return d[k], None
+            return [d], None
+    except Exception:
+        pass
+    rows = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except Exception:
+            continue
+    return rows, (None if rows else "unparsable")
+
+
+def row_id(r):
+    for k in ("video_id", "videoId", "id"):
+        v = r.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return None
+
+
+def load_ledgers(extra=None):
+    """يقرا كل السجلات ويرجّع (ledgers, missing, by_vid).
+
+    by_vid: video_id -> [(اسم السجل, الصف)]. الفيديو فى أكتر من سجل = تطابق،
+    وبيتعرض بمصادره كلها بدل ما يتحسب تكرار.
+    """
+    paths = ledger_paths(extra)
+    ledgers, missing, by_vid = [], [], {}
+    for name, path in paths:
+        rows, err = read_ledger(path)
+        if err == "missing":
+            missing.append((name, path))
+            continue
+        ledgers.append((name, path, rows, err))
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            vid = row_id(r)
+            if vid:
+                by_vid.setdefault(vid, []).append((name, r))
+    return ledgers, missing, by_vid
+
 
 def vault_read(entry, field):
     p = os.path.join(VAULT, entry, field)
@@ -125,6 +213,8 @@ def main():
     ap.add_argument("--no-conflicts", action="store_true")
     ap.add_argument("--channel", default="taqni", choices=sorted(CHANNELS),
                     help="which channel's uploads to reconcile (default: taqni)")
+    ap.add_argument("--ledger", action="append", default=[],
+                    help="سجل إضافى: name=path (يتقرا مع كل السجلات المعروفة)")
     ap.add_argument("--token-file", help="file holding the channel's refresh token")
     ap.add_argument("--client-id-file", help="file holding that project's OAuth client id")
     ap.add_argument("--client-secret-file", help="file holding that project's OAuth client secret")
@@ -139,11 +229,8 @@ def main():
     items = api("playlistItems", {"part": "snippet,contentDetails", "playlistId": uploads,
                                   "maxResults": args.limit}, tok)["items"]
 
-    try:
-        hist = json.load(open(HISTORY, encoding="utf-8"))
-    except Exception:
-        hist = []
-    known = {h.get("id") for h in hist if h.get("id")}
+    ledgers, missing, by_vid = load_ledgers(getattr(args, "ledger", None))
+    known = set(by_vid)
 
     cutoff = datetime.now(timezone.utc) - timedelta(hours=args.hours)
     print(f"# {args.channel} — مطابقة الرفع (آخر {args.hours} ساعة) — {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}")
@@ -151,11 +238,17 @@ def main():
         print("# مفيش history.json — كل اللى تحت مش في سجل البايبلاين (البايبلاين ما اشتغلش ولا مرة)")
     # سجل ناقص ≠ فيديو مجهول. لازم نقول من إمتى السجل ناقص **قبل** ما نقول «مش في السجل»،
     # وإلا التقرير بيفضل يرمى كل رفع جديد فى خانة «مجهول» والسجل هو السبب.
+    for name, path, rows, err in ledgers:
+        print(f"# سجل: {name} · {len(rows)} صف · {path}" + (f" · تحذير: {err}" if err else ""))
+    if missing:
+        print("# ⚠ سجلات مش موجودة فى البيئة دى: " +
+              " · ".join(f"{n} ({p})" for n, p in missing))
     ledger_gap_from = None
     if known:
         stamps = []
-        for h in hist:
-            for k in ("started_at", "date", "finished_at"):
+        for _n, _p, rows, _e in ledgers:
+          for h in rows:
+            for k in ("started_at", "date", "finished_at", "uploaded_at", "published_at", "ts"):
                 v = h.get(k)
                 if not v:
                     continue
@@ -182,10 +275,17 @@ def main():
         fn = (v.get("fileDetails") or {}).get("fileName") or "—"
         size = (v.get("fileDetails") or {}).get("fileSize") or "—"
         dur = (v.get("contentDetails") or {}).get("duration") or "—"
-        rec = next((h for h in hist if h.get("id") == vid), None)
-        state = "في السجل" if rec else (
-            "مش في السجل (السجل ناقص من %s)" % ledger_gap_from.astimezone(CAIRO).strftime("%Y-%m-%d %H:%M")
-            if ledger_gap_from else "مش في السجل")
+        hits = by_vid.get(vid, [])
+        rec = hits[0][1] if hits else None
+        srcs = [n for n, _r in hits]
+        if len(hits) > 1:
+            state = "فى السجل — تطابق فى %d سجلات (%s)" % (len(hits), " · ".join(dict.fromkeys(srcs)))
+        elif hits:
+            state = "في السجل (%s)" % srcs[0]
+        else:
+            state = ("مش في أى سجل معروف (أحدث صف فى السجلات من %s)"
+                     % ledger_gap_from.astimezone(CAIRO).strftime("%Y-%m-%d %H:%M")
+                     if ledger_gap_from else "مش في أى سجل معروف")
         who = ""
         if rec:
             who = rec.get("uploaded_by") or "—"
