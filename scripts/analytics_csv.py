@@ -68,14 +68,52 @@ def uploads(tok, channel_id, limit=50):
     return out
 
 
+def load_previous(path):
+    """قراءة سابقة: {video_id: views} من CSV تصدير قديم (عمود views)."""
+    import csv as _csv
+    out = {}
+    if not path or not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8-sig") as f:
+        for row in _csv.DictReader(f):
+            if row.get("section") != "summary":
+                continue
+            vid = row.get("video_id")
+            try:
+                out[vid] = int(float(row.get("views")))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def consistency(new_views, prev_views):
+    """عدّاد مشاهدات الفيديو **تراكمى**: مستحيل ينزل.
+
+    لو القراءة الجديدة أقل من القديمة، الرقم مش بيتكتب خالص — لأن كتابته معناها
+    إننا بنصدّق رقم مستحيل. الحالة بتتكتب `mapping_inconsistent`، والسبب إن
+    ربط الصف بالفيديو مختلف بين القراءتين (مش «المشاهدات نزلت»).
+    """
+    if prev_views is None:
+        return "ok", ""
+    try:
+        n, p = int(new_views), int(prev_views)
+    except (TypeError, ValueError):
+        return "ok", ""
+    if n < p:
+        return "mapping_inconsistent", "قراءة سابقة %d > جديدة %d — عدّاد تراكمى ماينزلش" % (p, n)
+    return "ok", ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", required=True)
     ap.add_argument("--until", default=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     ap.add_argument("--channel", default="taqni", choices=sorted(CHANNELS))
     ap.add_argument("--out", required=True)
+    ap.add_argument("--previous", help="تصدير سابق (CSV) لفحص التناسق: المشاهدات التراكمية ما تنزلش")
     a = ap.parse_args()
     tok = access_token()
+    prev = load_previous(a.previous)
     vids = [v for v in uploads(tok, CHANNELS[a.channel]) if v["published_at"][:10] >= a.since]
 
     # الأيام اللى التحليلات معالجتها فعلاً — من الاستعلام اليومى، مش من التقويم
@@ -95,11 +133,19 @@ def main():
         status = "ok" if (s.get("views") or 0) > 0 else (
             "not_processed_yet" if not processed.get(a.until) and
             v["published_at"][:10] >= max(processed or ["1970-01-01"]) else "zero_views")
-        rows.append(dict(base, section="summary", key="", value="", **{
-            "views": s.get("views", ""), "average_view_duration_s": s.get("averageViewDuration", ""),
-            "average_view_percentage": s.get("averageViewPercentage", ""),
-            "estimated_minutes_watched": s.get("estimatedMinutesWatched", ""),
-            "data_status": status}))
+        c_status, c_why = consistency(s.get("views", 0), prev.get(vid))
+        if c_status != "ok":
+            # الرقم المستحيل مايتكتبش: الخانات بتفضل فاضية والحالة بتقول ليه
+            status = c_status
+            rows.append(dict(base, section="summary", key="", value="", views="",
+                             average_view_duration_s="", average_view_percentage="",
+                             estimated_minutes_watched="", data_status=status, note=c_why))
+        else:
+            rows.append(dict(base, section="summary", key="", value="", **{
+                "views": s.get("views", ""), "average_view_duration_s": s.get("averageViewDuration", ""),
+                "average_view_percentage": s.get("averageViewPercentage", ""),
+                "estimated_minutes_watched": s.get("estimatedMinutesWatched", ""),
+                "data_status": status}))
         cols, trows = analytics(tok, a.since, a.until, metrics="views",
                                 dimensions="insightTrafficSourceType", filters="video==%s" % vid)
         for r in trows:
@@ -113,7 +159,7 @@ def main():
 
     fields = ["section", "video_id", "title", "published_at", "duration", "key", "value",
               "views", "average_view_duration_s", "average_view_percentage",
-              "estimated_minutes_watched", "data_status"]
+              "estimated_minutes_watched", "data_status", "note"]
     with open(a.out, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
@@ -124,7 +170,9 @@ def main():
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         for r in ch_rows:
             w.writerow(r)
+    inconsistent = sum(1 for r in rows if r.get("data_status") == "mapping_inconsistent")
     summary = {"out": a.out, "videos": len(vids), "rows": len(rows) + len(ch_rows),
+               "mapping_inconsistent": inconsistent,
                "days_processed": sorted(processed), "missing_days":
                [d for d in [a.since, a.until] if d not in processed]}
     print(json.dumps(summary, ensure_ascii=False))
