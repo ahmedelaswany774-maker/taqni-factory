@@ -3,9 +3,10 @@
 """صوت تقني — Chatterbox (NAMAA Egyptian) + العينة ١ كمرجع.
 
 بيشتغل على رَنر GitHub (ذاكرة كافية)، مش على الصندوق المحلى (١ جيجا).
+يدعم ملف مشاهد مستقل عبر --spec لتوليد كل مقاطع التعليق الصوتي دفعة واحدة.
 
-  python scripts/voice_chatterbox.py --scenes "0 1" --out voice_out
-"""
+  python scripts/voice_chatterbox.py --spec scripts/powerbank_scenes.json --out voice_out
+""" 
 import argparse
 import json
 import os
