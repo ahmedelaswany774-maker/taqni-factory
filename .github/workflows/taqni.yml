@@ -1,10 +1,10 @@
 name: Taqni Publisher
 
 on:
-  # schedule disabled 2026-12-10 by ES-029 (تامر) — the pipeline still renders with
-  # edge-tts / ar-EG-ShakirNeural, not Ahmed's voice. Re-enable when Chatterbox is wired in.
-  # Chatterbox steps below are gated on vars.TTS_ENGINE == 'chatterbox' so they cost nothing
-  # until the code side (tech_bot.py) is on the repo and the switch is flipped.
+  # Automatic schedule remains intentionally disabled; manual dry-runs are available.
+  # Chatterbox is implemented in tech_bot.py. The selected provider is controlled by
+  # the repository variable TTS_ENGINE; set it to 'chatterbox' to use the pinned Egyptian voice.
+  # No channel publishing or schedule settings are changed by this workflow update.
   # schedule:
   #   - cron: "15 16 * * *"   # 18:15 Cairo
   #   - cron: "45 8 * * *"    # 10:45 Cairo
@@ -42,6 +42,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install python deps
         run: pip install -r requirements.txt
+      - name: Run voice and cache regression tests
+        run: python tests/check_tts.py
       - name: Cache generated voice tracks
         uses: actions/cache@v4
         with:
