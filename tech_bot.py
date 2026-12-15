@@ -286,6 +286,8 @@ ENGINE = os.getenv("TTS_ENGINE", "edge").strip().lower()
 CHATTERBOX_MODEL = os.getenv("CHATTERBOX_MODEL", "NAMAA-Space/NAMAA-Egyptian-TTS").strip()
 CHATTERBOX_REVISION = os.getenv("CHATTERBOX_REVISION", "bee585b6bc3a3180e257f57d5fd84fa14c31db83").strip()
 CHATTERBOX_DEVICE = os.getenv("CHATTERBOX_DEVICE", "cpu").strip()
+CHATTERBOX_EXAGGERATION = float(os.getenv("CHATTERBOX_EXAGGERATION", "0.5"))
+CHATTERBOX_CFG_WEIGHT = float(os.getenv("CHATTERBOX_CFG_WEIGHT", "0.5"))
 # The reference clip is the voice itself. A wrong or missing clip publishes a different voice.
 CHATTERBOX_REF = os.getenv("TTS_REF", os.path.join(HERE, "voices", "ref12.flac")).strip()
 UPLOAD_TIMEOUT = 300          # seconds per YouTube request
@@ -295,9 +297,49 @@ MIN_AUDIO_SECONDS = 0.5
 MIN_PEAK_DBFS = -50.0
 
 
-def tts_cache_key(text):
-    """Cache identity of one line: same text, voice and rate reuse the same audio."""
-    return hashlib.sha256(f"{text}|{VOICE}|{RATE}|{ENGINE}".encode()).hexdigest()[:32]
+def _file_sha256(path):
+    """Return a content fingerprint, or None when the referenced file is unavailable."""
+    if not path or not os.path.isfile(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tts_voice_profile(engine=None):
+    """Complete, serializable identity of a provider and every input that can change its audio."""
+    selected = (engine or ENGINE).strip().lower()
+    profile = {"engine": selected}
+    if selected == "chatterbox":
+        profile.update({
+            "model": CHATTERBOX_MODEL,
+            "revision": CHATTERBOX_REVISION,
+            "device": CHATTERBOX_DEVICE,
+            "exaggeration": CHATTERBOX_EXAGGERATION,
+            "cfg_weight": CHATTERBOX_CFG_WEIGHT,
+            "reference_sha256": _file_sha256(CHATTERBOX_REF),
+        })
+    elif selected == "edge":
+        profile.update({"voice": VOICE, "rate": RATE})
+    elif selected == "piper":
+        profile.update({
+            "model": os.path.basename(PIPER_MODEL),
+            "model_sha256": _file_sha256(PIPER_MODEL),
+        })
+    return profile
+
+
+def tts_cache_key(text, engine=None):
+    """Versioned cache identity; changing provider, model, reference or synthesis settings invalidates it."""
+    identity = {
+        "cache_schema": 2,
+        "text": text,
+        "profile": tts_voice_profile(engine),
+    }
+    payload = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def probe_audio(path):
@@ -457,13 +499,27 @@ async def _tts(text, path):
                 await asyncio.sleep(wait * random.uniform(1 - TTS_JITTER, 1 + TTS_JITTER))
 
     print(f"[tts fallback piper] edge-tts failed {TTS_ATTEMPTS} times, last: {last}")
+    # Piper fallback audio has its own cache identity. Never store it under the Edge key:
+    # otherwise a later healthy Edge run could silently reuse a different voice.
+    piper_key = tts_cache_key(text, engine="piper")
+    piper_cached = os.path.join(TTS_CACHE, piper_key + ".mp3")
+    piper_words = os.path.join(TTS_CACHE, piper_key + ".words.json")
+    if os.path.exists(piper_cached) and os.path.exists(piper_words):
+        shutil.copyfile(piper_cached, path)
+        with open(piper_words, encoding="utf-8") as f:
+            words = json.load(f)
+        engine_label = f"piper {os.path.basename(PIPER_MODEL)}"
+        VOICE_ENGINES.append(engine_label)
+        print(f"[tts piper cache hit {piper_key}]")
+        return words
     try:
         words = _tts_piper_once(text, part)
         d, peak = assert_audio(part, "piper")
         os.replace(part, path)
         print(f"[tts piper ok {d:.2f}s peak={peak}dB words={len(words)}]")
-        VOICE_ENGINES.append(f"piper {os.path.basename(PIPER_MODEL)}")
-        _tts_cache_store(path, key, words, f"piper {os.path.basename(PIPER_MODEL)}")
+        engine_label = f"piper {os.path.basename(PIPER_MODEL)}"
+        VOICE_ENGINES.append(engine_label)
+        _tts_cache_store(path, piper_key, words, engine_label)
         return words
     except Exception as e:
         if os.path.exists(part):
@@ -989,6 +1045,17 @@ def _chatterbox_post(raw_path, out_path):
     return out_path
 
 
+def _chatterbox_generate(model, text):
+    """Call the pinned Egyptian voice model with the exact settings included in cache identity."""
+    return model.generate(
+        _spoken(text),
+        language_id="ar",
+        exaggeration=CHATTERBOX_EXAGGERATION,
+        cfg_weight=CHATTERBOX_CFG_WEIGHT,
+        audio_prompt_path=CHATTERBOX_REF,
+    )
+
+
 def _chatterbox_synth(model, text, out_path):
     """One line through chatterbox, post-processed, written to out_path as 48k wav.
 
@@ -1000,13 +1067,7 @@ def _chatterbox_synth(model, text, out_path):
     if not os.path.exists(CHATTERBOX_REF):
         raise RuntimeError(f"chatterbox reference clip missing: {CHATTERBOX_REF}")
 
-    wav = model.generate(
-        _spoken(text),
-        language_id="ar",
-        exaggeration=0.5,
-        cfg_weight=0.5,
-        audio_prompt_path=CHATTERBOX_REF,
-    )
+    wav = _chatterbox_generate(model, text)
     a = wav.detach().cpu().float()
     if a.dim() == 2:
         a = a.squeeze(0)
@@ -1047,7 +1108,11 @@ def prefill_chatterbox(scenes, tmp):
             with open(words_path, "w", encoding="utf-8") as f:
                 json.dump(words, f, ensure_ascii=False)
             with open(os.path.join(TTS_CACHE, key + ".engine"), "w", encoding="utf-8") as f:
-                f.write(f"chatterbox {CHATTERBOX_MODEL}@{CHATTERBOX_REVISION[:8]}")
+                f.write(
+                    f"chatterbox {CHATTERBOX_MODEL}@{CHATTERBOX_REVISION[:8]} "
+                    f"ref_sha256={tts_voice_profile()['reference_sha256'][:12]} "
+                    f"exaggeration={CHATTERBOX_EXAGGERATION} cfg_weight={CHATTERBOX_CFG_WEIGHT}"
+                )
             print(f"[chatterbox {i}] {d:.2f}s peak={peak}dB")
         except Exception as e:
             missing.append((i, str(e)[:200]))
@@ -1236,7 +1301,8 @@ def main():
     man = os.path.join(os.path.dirname(path) or ".", "short.manifest.json")
     json.dump({"master": os.path.basename(path), "master_md5": _md5(path), "clips": USED_CLIPS,
                "caption_template_version": CAPTION_TEMPLATE_VERSION,
-               "voice_engine": " + ".join(sorted(set(VOICE_ENGINES))) or "غير مسجل"},
+               "voice_engine": " + ".join(sorted(set(VOICE_ENGINES))) or "غير مسجل",
+               "voice_profile": tts_voice_profile()},
               open(man, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("manifest:", man, "| clips:", len(USED_CLIPS))
     # Both pre-upload gates run in dry mode too: a dry run that skips the gates tests the wrong thing.
