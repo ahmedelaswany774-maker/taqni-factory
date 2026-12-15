@@ -145,6 +145,77 @@ class TTSFailures(unittest.TestCase):
         self.assertTrue(os.path.exists(self.out))
 
 
+class ChatterboxIdentity(unittest.TestCase):
+    def setUp(self):
+        self.original = {
+            name: getattr(tech_bot, name)
+            for name in (
+                "ENGINE", "CHATTERBOX_REF", "CHATTERBOX_MODEL", "CHATTERBOX_REVISION",
+                "CHATTERBOX_DEVICE", "CHATTERBOX_EXAGGERATION", "CHATTERBOX_CFG_WEIGHT",
+            )
+        }
+        self.tmp = tempfile.mkdtemp()
+        tech_bot.ENGINE = "chatterbox"
+        tech_bot.CHATTERBOX_REF = os.path.join(self.tmp, "ref.flac")
+        tech_bot.CHATTERBOX_MODEL = "NAMAA-Space/NAMAA-Egyptian-TTS"
+        tech_bot.CHATTERBOX_REVISION = "revision-a"
+        tech_bot.CHATTERBOX_DEVICE = "cpu"
+        tech_bot.CHATTERBOX_EXAGGERATION = 0.5
+        tech_bot.CHATTERBOX_CFG_WEIGHT = 0.5
+
+    def tearDown(self):
+        for name, value in self.original.items():
+            setattr(tech_bot, name, value)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_cache_key_tracks_reference_model_and_synthesis_settings(self):
+        with open(tech_bot.CHATTERBOX_REF, "wb") as f:
+            f.write(b"reference-a")
+        first = tech_bot.tts_cache_key("نص الاختبار")
+
+        with open(tech_bot.CHATTERBOX_REF, "wb") as f:
+            f.write(b"reference-b")
+        second = tech_bot.tts_cache_key("نص الاختبار")
+        self.assertNotEqual(first, second, "changing the reference audio must invalidate cache")
+
+        tech_bot.CHATTERBOX_REVISION = "revision-b"
+        third = tech_bot.tts_cache_key("نص الاختبار")
+        self.assertNotEqual(second, third, "changing the model revision must invalidate cache")
+
+        tech_bot.CHATTERBOX_EXAGGERATION = 0.7
+        fourth = tech_bot.tts_cache_key("نص الاختبار")
+        self.assertNotEqual(third, fourth, "changing synthesis settings must invalidate cache")
+
+    def test_chatterbox_generator_uses_configured_parameters(self):
+        class FakeModel:
+            def generate(self, text, **kwargs):
+                self.text = text
+                self.kwargs = kwargs
+                return "generated"
+
+        model = FakeModel()
+        tech_bot.CHATTERBOX_EXAGGERATION = 0.73
+        tech_bot.CHATTERBOX_CFG_WEIGHT = 0.28
+        result = tech_bot._chatterbox_generate(model, "نص عربي")
+        self.assertEqual(result, "generated")
+        self.assertEqual(model.text, "نص عربي")
+        self.assertEqual(model.kwargs["language_id"], "ar")
+        self.assertEqual(model.kwargs["exaggeration"], 0.73)
+        self.assertEqual(model.kwargs["cfg_weight"], 0.28)
+        self.assertEqual(model.kwargs["audio_prompt_path"], tech_bot.CHATTERBOX_REF)
+
+    def test_voice_profile_records_reference_fingerprint(self):
+        with open(tech_bot.CHATTERBOX_REF, "wb") as f:
+            f.write(b"reference-profile")
+        profile = tech_bot.tts_voice_profile()
+        self.assertEqual(profile["engine"], "chatterbox")
+        self.assertEqual(profile["model"], tech_bot.CHATTERBOX_MODEL)
+        self.assertEqual(profile["revision"], tech_bot.CHATTERBOX_REVISION)
+        self.assertEqual(profile["reference_sha256"], tech_bot._file_sha256(tech_bot.CHATTERBOX_REF))
+        self.assertEqual(profile["exaggeration"], tech_bot.CHATTERBOX_EXAGGERATION)
+        self.assertEqual(profile["cfg_weight"], tech_bot.CHATTERBOX_CFG_WEIGHT)
+
+
 @unittest.skipUnless(os.path.exists(tech_bot.PIPER_MODEL), "no Piper voice model on this machine")
 class RealPiper(unittest.TestCase):
     """The fallback provider itself, unmocked: real model, real Arabic text, real audio."""
