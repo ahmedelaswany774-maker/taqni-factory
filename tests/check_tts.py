@@ -69,7 +69,10 @@ class TTSFailures(unittest.TestCase):
         async def dead(text, path):
             raise tech_bot.edge_tts.exceptions.ConnectionClosedBeforeAudio("closed")
 
+        calls = {"n": 0}
+
         def piper(text, path):
+            calls["n"] += 1
             make_mp3(path)
             return tech_bot.even_words(text, 1.2)
 
@@ -80,6 +83,13 @@ class TTSFailures(unittest.TestCase):
         self.assertGreaterEqual(len(words), 5, "piper path must still yield word timings")
         self.assertAlmostEqual(words[-1][2], 1.2, places=2)
         self.assertFalse(os.path.exists(self.out + ".part"))
+        self.assertNotEqual(
+            tech_bot.tts_cache_key("عشان تحافظ على جهازك تابع قناة تقني"),
+            tech_bot.tts_cache_key("عشان تحافظ على جهازك تابع قناة تقني", engine="piper"),
+            "fallback audio must not be cached under the primary Edge identity",
+        )
+        self.run_tts("عشان تحافظ على جهازك تابع قناة تقني")
+        self.assertEqual(calls["n"], 1, "the Piper fallback cache should be reused")
 
     # (ج) both providers fail -> a clear error, no output, no leftovers
     def test_both_fail_is_clean(self):
