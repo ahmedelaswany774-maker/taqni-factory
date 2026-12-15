@@ -1,13 +1,16 @@
 name: voice-chatterbox
 
-# صوت بس — مفيش نشر، مفيش رفع على يوتيوب. بيتشغّل بالإيد.
+# Generate the complete approved power-bank narration; no publishing or YouTube upload.
 on:
+  push:
+    paths:
+      - "scripts/voice_chatterbox.py"
   workflow_dispatch:
     inputs:
       scenes:
-        description: "أرقام المشاهد مفصولة بمسافة (فاضى = كل المشاهد)"
+        description: "Scene indexes separated by spaces (empty = all scenes)"
         required: false
-        default: "0"
+        default: ""
 
 permissions:
   contents: read
@@ -28,9 +31,9 @@ jobs:
           pip install chatterbox-tts==0.1.7 safetensors huggingface_hub
       - name: Generate voice
         run: |
-          python scripts/voice_chatterbox.py --scenes "${{ github.event.inputs.scenes }}" --out voice_out
+          python scripts/voice_chatterbox.py --spec scripts/powerbank_scenes.json --scenes "${{ github.event.inputs.scenes }}" --out voice_out
       - uses: actions/upload-artifact@v4
         with:
-          name: voice-wavs
+          name: powerbank-chatterbox-voice
           path: voice_out
           if-no-files-found: error
