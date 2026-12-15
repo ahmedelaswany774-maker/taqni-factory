@@ -308,10 +308,11 @@ def _file_sha256(path):
     return h.hexdigest()
 
 
-def tts_voice_profile():
-    """Complete, serializable identity of the configured voice provider and its inputs."""
-    profile = {"engine": ENGINE}
-    if ENGINE == "chatterbox":
+def tts_voice_profile(engine=None):
+    """Complete, serializable identity of a provider and every input that can change its audio."""
+    selected = (engine or ENGINE).strip().lower()
+    profile = {"engine": selected}
+    if selected == "chatterbox":
         profile.update({
             "model": CHATTERBOX_MODEL,
             "revision": CHATTERBOX_REVISION,
@@ -320,9 +321,9 @@ def tts_voice_profile():
             "cfg_weight": CHATTERBOX_CFG_WEIGHT,
             "reference_sha256": _file_sha256(CHATTERBOX_REF),
         })
-    elif ENGINE == "edge":
+    elif selected == "edge":
         profile.update({"voice": VOICE, "rate": RATE})
-    elif ENGINE == "piper":
+    elif selected == "piper":
         profile.update({
             "model": os.path.basename(PIPER_MODEL),
             "model_sha256": _file_sha256(PIPER_MODEL),
@@ -330,12 +331,12 @@ def tts_voice_profile():
     return profile
 
 
-def tts_cache_key(text):
-    """Versioned cache identity; changing model, reference audio or synthesis settings invalidates it."""
+def tts_cache_key(text, engine=None):
+    """Versioned cache identity; changing provider, model, reference or synthesis settings invalidates it."""
     identity = {
         "cache_schema": 2,
         "text": text,
-        "profile": tts_voice_profile(),
+        "profile": tts_voice_profile(engine),
     }
     payload = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
@@ -498,13 +499,27 @@ async def _tts(text, path):
                 await asyncio.sleep(wait * random.uniform(1 - TTS_JITTER, 1 + TTS_JITTER))
 
     print(f"[tts fallback piper] edge-tts failed {TTS_ATTEMPTS} times, last: {last}")
+    # Piper fallback audio has its own cache identity. Never store it under the Edge key:
+    # otherwise a later healthy Edge run could silently reuse a different voice.
+    piper_key = tts_cache_key(text, engine="piper")
+    piper_cached = os.path.join(TTS_CACHE, piper_key + ".mp3")
+    piper_words = os.path.join(TTS_CACHE, piper_key + ".words.json")
+    if os.path.exists(piper_cached) and os.path.exists(piper_words):
+        shutil.copyfile(piper_cached, path)
+        with open(piper_words, encoding="utf-8") as f:
+            words = json.load(f)
+        engine_label = f"piper {os.path.basename(PIPER_MODEL)}"
+        VOICE_ENGINES.append(engine_label)
+        print(f"[tts piper cache hit {piper_key}]")
+        return words
     try:
         words = _tts_piper_once(text, part)
         d, peak = assert_audio(part, "piper")
         os.replace(part, path)
         print(f"[tts piper ok {d:.2f}s peak={peak}dB words={len(words)}]")
-        VOICE_ENGINES.append(f"piper {os.path.basename(PIPER_MODEL)}")
-        _tts_cache_store(path, key, words, f"piper {os.path.basename(PIPER_MODEL)}")
+        engine_label = f"piper {os.path.basename(PIPER_MODEL)}"
+        VOICE_ENGINES.append(engine_label)
+        _tts_cache_store(path, piper_key, words, engine_label)
         return words
     except Exception as e:
         if os.path.exists(part):
