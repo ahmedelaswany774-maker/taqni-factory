@@ -1,10 +1,10 @@
 name: voice-chatterbox
 
-# Generate the complete approved power-bank narration; no publishing or YouTube upload.
+# Full Chatterbox Egyptian voice + replace narration on the approved vertical master.
 on:
   push:
     paths:
-      - "scripts/voice_chatterbox.py"
+      - "scripts/powerbank_scenes.json"
   workflow_dispatch:
     inputs:
       scenes:
@@ -29,11 +29,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchaudio==2.6.0
           pip install chatterbox-tts==0.1.7 safetensors huggingface_hub
-      - name: Generate voice
+      - name: Generate all narration scenes
         run: |
           python scripts/voice_chatterbox.py --spec scripts/powerbank_scenes.json --scenes "${{ github.event.inputs.scenes }}" --out voice_out
+      - name: Assemble narration and final MP4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          : > voice_out/concat.txt
+          for f in voice_out/a*.wav; do
+            printf "file '%s/%s'\n" "$PWD" "$f" >> voice_out/concat.txt
+          done
+          ffmpeg -y -f concat -safe 0 -i voice_out/concat.txt -c:a pcm_s16le voice_out/narration.wav
+          ffmpeg -y -i assets/masters/powerbank_short.mp4 -i voice_out/narration.wav \
+            -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k \
+            -af "loudnorm=I=-14:TP=-1.5:LRA=11" -shortest \
+            assets/masters/powerbank_chatterbox_final.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: powerbank-chatterbox-voice
-          path: voice_out
+          name: powerbank-chatterbox-final
+          path: |
+            voice_out
+            assets/masters/powerbank_chatterbox_final.mp4
           if-no-files-found: error
