@@ -15,6 +15,8 @@ import time
 import torch
 import torchaudio
 
+from assemble_voice_master import selection
+
 REPO = "NAMAA-Space/NAMAA-Egyptian-TTS"
 CKPT = "t3_mtl23ls_v2.safetensors"
 
@@ -42,7 +44,10 @@ def main():
     args = ap.parse_args()
 
     scenes = json.load(open(args.spec, encoding="utf-8"))["scenes"]
-    want = [int(x) for x in args.scenes.split()] if args.scenes.strip() else list(range(len(scenes)))
+    try:
+        want = selection(scenes, args.scenes)
+    except ValueError as exc:
+        ap.error(str(exc))
     os.makedirs(args.out, exist_ok=True)
     model = load()
     report = []

@@ -73,3 +73,14 @@ python tests/check_tts.py
 | `history.json` | سجل محاولات الرفع ونتيجتها |
 | `build_clips.py` | بناء مكتبة مقاطع الستوك للمراجعة |
 
+
+### تجميع صوت Chatterbox محليًا
+
+لو ملفات الصوت اتولدت بالفعل، التجميع محتاج Python وFFmpeg وFFprobe فقط، من غير تشغيل GitHub Actions:
+
+```bash
+python scripts/assemble_voice_master.py --spec scripts/powerbank_scenes.json \
+  --voice-dir voice_out --output /tmp/powerbank_chatterbox_final.mp4
+```
+
+لازم كل مشاهد الملف موجودة ومسجلة في `voice_report.json`. اختيار مشاهد بعينها من GitHub Actions بيطلع **معاينة صوت فقط**، مش ماستر. التجميع يحافظ على مسار الصورة ومدته، ويرفض فرق توقيت محتاج تغيير سرعة الصوت بأكتر من ١٠٪. راجع تطابق الصوت مع الكروت قبل اعتماد الناتج؛ حفظ مدة الصورة مش دليل على تزامن كل مشهد.

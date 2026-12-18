@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       scenes:
-        description: "Scene indexes separated by spaces (empty = all scenes)"
+        description: "Scene indexes separated by spaces (preview only; empty = final with all scenes)"
         required: false
         default: ""
 
@@ -29,26 +29,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchaudio==2.6.0
           pip install chatterbox-tts==0.1.7 safetensors huggingface_hub
-      - name: Generate all narration scenes
-        run: |
-          python scripts/voice_chatterbox.py --spec scripts/powerbank_scenes.json --scenes "${{ github.event.inputs.scenes }}" --out voice_out
-      - name: Assemble narration and final MP4
+      - name: Generate narration scenes
+        env:
+          SCENES: ${{ inputs.scenes }}
+        run: python scripts/voice_chatterbox.py --spec scripts/powerbank_scenes.json --scenes "$SCENES" --out voice_out
+      - name: Assemble complete narration and final MP4
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.scenes == '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          : > voice_out/concat.txt
-          for f in voice_out/a*.wav; do
-            printf "file '%s/%s'\n" "$PWD" "$f" >> voice_out/concat.txt
-          done
-          ffmpeg -y -f concat -safe 0 -i voice_out/concat.txt -c:a pcm_s16le voice_out/narration.wav
-          ffmpeg -y -i assets/masters/powerbank_short.mp4 -i voice_out/narration.wav \
-            -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k \
-            -af "loudnorm=I=-14:TP=-1.5:LRA=11" -shortest \
-            assets/masters/powerbank_chatterbox_final.mp4
+          python scripts/assemble_voice_master.py --spec scripts/powerbank_scenes.json \
+            --voice-dir voice_out --output assets/masters/powerbank_chatterbox_final.mp4
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.scenes == '' }}
         with:
           name: powerbank-chatterbox-final
           path: |
             voice_out
             assets/masters/powerbank_chatterbox_final.mp4
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.scenes != '' }}
+        with:
+          name: powerbank-chatterbox-scene-previews
+          path: voice_out
           if-no-files-found: error
